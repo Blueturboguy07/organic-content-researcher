@@ -85,6 +85,15 @@ def run(db, run_id):
     add("each format has 3 or more real examples", not thin and len(R["formats"]) > 0,
         f"{len(R['formats'])} formats; smallest has {min((len(f['example_ids']) for f in R['formats'].values()), default=0)} examples" + (f"; thin: {thin}" if thin else ""))
 
+    # 4b. each platform score comes from the real examples on that platform
+    from .report import platform_stats
+    wrong = [f["name"] for f in R["formats"].values()
+             if f.get("platforms") != platform_stats([i for i in f["example_ids"] if i in R["videos"]], R["videos"])
+             or any(R["videos"][i]["platform"] not in R["platforms"] for i in f["example_ids"] if i in R["videos"])]
+    scored = {p: sum(1 for f in R["formats"].values() if f["platforms"][p]["perf"] is not None) for p in R["platforms"]}
+    add("each platform score comes from real examples on that platform", not wrong,
+        "formats with a score: " + ", ".join(f"{p} {n}" for p, n in scored.items()) + (f"; wrong: {wrong[:4]}" if wrong else ""))
+
     # 5. ranked lists for the focus apps
     lack = [s for s in FOCUS + ["public"] if not R["lists"].get(s) or not R["lists"][s]["formats"] or not R["lists"][s]["news"]]
     add("ranked formats and news for Cue, Publik Clip, Nitro AI and the public", not lack,

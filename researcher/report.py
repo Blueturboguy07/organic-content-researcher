@@ -10,6 +10,22 @@ MIN_REL = 2
 MIN_REL_NEWS = 3   # a story must be a good fit; relevance 2 fills the list only when fewer than 3 stories fit
 NEWS_PER_APP = 15
 OUTLIERS_PER_APP = 12
+PLATFORMS = ["tiktok", "youtube", "instagram"]
+EXAMPLES_PER_PLATFORM = 6
+MIN_FOR_PLATFORM_SCORE = 2   # a platform score needs 2 or more real examples on that platform
+
+
+def platform_stats(ids, videos):
+    """Score of one format on each platform, from its real examples on that platform. No LLM."""
+    out = {}
+    for p in PLATFORMS:
+        ex = [videos[i] for i in ids if videos[i]["platform"] == p]
+        scored = sorted((v["perf"] for v in ex if v["perf"] is not None), reverse=True)
+        views = sorted(v["numbers"]["views"] for v in ex if v["numbers"].get("views") is not None)
+        out[p] = {"examples": len(ex), "accounts": len({v["author"] for v in ex}),
+                  "perf": round(sum(scored[:3]) / len(scored[:3]), 4) if len(scored) >= MIN_FOR_PLATFORM_SCORE else None,
+                  "median_views": views[len(views) // 2] if views else None}
+    return out
 
 
 def _embed(v):
@@ -55,9 +71,16 @@ def build(db, run_id):
     formats = {f["id"]: dict(f) for f in db.execute("SELECT * FROM formats WHERE run_id=?", (run_id,))}
     stories = {s["id"]: dict(s) for s in db.execute("SELECT * FROM stories WHERE run_id=?", (run_id,))}
     want_videos, want_stories = set(), set()
+    plat = {r["id"]: r["platform"] for r in db.execute("SELECT id, platform FROM items WHERE kind='video'")}
     for f in formats.values():
-        f["example_ids"] = json.loads(f["example_ids"])
-        want_videos |= set(f["example_ids"])
+        ids, per = [], {}
+        for i in json.loads(f["example_ids"]):   # sorted by performance; keep the best of each platform
+            p = plat.get(i)
+            if per.get(p, 0) < EXAMPLES_PER_PLATFORM:
+                per[p] = per.get(p, 0) + 1
+                ids.append(i)
+        f["example_ids"] = ids
+        want_videos |= set(ids)
     outl = {}
     for a in apps:
         slug = a["slug"]
@@ -121,9 +144,12 @@ def build(db, run_id):
             dropped["formats"] += 1
             continue
         top = [videos[i]["perf"] for i in ids if videos[i]["perf"] is not None][:3]
+        ps = platform_stats(ids, videos)
+        ranked = sorted((p for p in PLATFORMS if ps[p]["perf"] is not None), key=lambda p: -ps[p]["perf"])
         fmt_out[fid] = {"id": fid, "name": f["name"], "definition": f["definition"], "steps": json.loads(f["steps"]),
                         "example_ids": ids, "accounts": len({videos[i]["author"] for i in ids}),
-                        "perf": round(sum(top) / len(top), 4) if top else 0.0}
+                        "perf": round(sum(top) / len(top), 4) if top else 0.0,
+                        "platforms": ps, "best_platform": ranked[0] if ranked else None}
 
     # rank: final = performance x relevance x app weight. The page shows each number.
     app_out, lists = [], {}
@@ -172,7 +198,12 @@ def build(db, run_id):
         "formula": "final = performance x (relevance / 5) x app weight. Performance and heat come from fetched numbers. "
                    "Relevance comes from the LLM. App weight comes from live installs on publik.",
         "sources": [dict(r) for r in db.execute("SELECT source, ok, count, error FROM source_status WHERE run_id=?", (run_id,))],
-        "apps": app_out, "public": cfg["public"],
+        "apps": app_out, "public": cfg["public"], "platforms": PLATFORMS,
+        "platform_note": "A platform score is the mean performance of the top 3 real examples of the format on that platform. "
+                         "Performance is a percentile inside one platform, so a score says how strong the format is among "
+                         "the videos fetched from that platform. A platform score needs 2 or more examples there.",
+        "platform_supply": {p: db.execute("SELECT COUNT(*) FROM scores sc JOIN items i ON i.id=sc.item_id WHERE sc.run_id=? AND i.platform=?",
+                                           (run_id, p)).fetchone()[0] for p in PLATFORMS},
         "videos": {i: videos[i] for i in used_v}, "formats": fmt_out,
         "stories": {i: story_out[i] for i in used_s}, "lists": lists, "all_formats": allf,
         "hot_news": [s["id"] for s in hot], "seeds": [i for i in seeds if i in videos],

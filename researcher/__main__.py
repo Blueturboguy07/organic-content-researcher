@@ -26,7 +26,7 @@ def run():
                          ("measure", lambda: (measure.videos(db, run_id), measure.stories(db, run_id))),
                          ("describe", lambda: stats.__setitem__("picked", describe.run(db, run_id))),
                          ("evaluate videos", lambda: evaluate.videos(db, run_id)),
-                         ("group", lambda: group.run(db, run_id, group.pool(db, run_id))),
+                         ("group", lambda: (group.run(db, run_id, group.pool(db, run_id)), group.assign(db, run_id, group.pool(db, run_id)))),
                          ("evaluate", lambda: evaluate.run(db, run_id)),
                          ("report", lambda: report.build(db, run_id)),
                          ("page", page.build)):

@@ -203,6 +203,7 @@
     "describe": "publik-fast",
     "group": "publik-smart",
     "evaluate": "publik-balanced",
-    "evaluate_news": "publik-fast"
+    "evaluate_news": "publik-fast",
+    "assign": "publik-fast"
   }
 }

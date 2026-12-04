@@ -115,6 +115,79 @@ def run(db, run_id, item_ids):
     return kept
 
 
+ASSIGN = """You sort real short videos into existing content formats.
+A video fits a format only when its hook style, visual set-up and order of beats are the same as the definition.
+The topic does not matter. When no format fits well, answer "none". Be strict.
+
+Formats:
+{formats}
+
+Videos (id | platform | visual | hook type | first words | what happens | beats):
+{lines}
+
+Reply with one JSON object and nothing else. One key for each video id. The value is a format id from the list, or "none"."""
+
+
+def assign(db, run_id, item_ids):
+    """Second pass: give each video that is in no format a chance to join one. This adds evidence for each platform.
+
+    The LLM gets short ids. Code ignores any id that was not in the request.
+    """
+    fmts = db.execute("SELECT * FROM formats WHERE run_id=?", (run_id,)).fetchall()
+    if not fmts:
+        return 0
+    used = {i for f in fmts for i in json.loads(f["example_ids"])}
+    perf = {r["item_id"]: r["perf"] for r in db.execute("SELECT item_id, perf FROM scores WHERE run_id=?", (run_id,))}
+    rows = db.execute(f"""SELECT i.id, i.platform, i.author, d.data FROM descriptions d JOIN items i ON i.id=d.item_id
+                          WHERE i.id IN ({','.join('?' * len(item_ids))})""", item_ids).fetchall()
+    rest = sorted((r for r in rows if r["id"] not in used), key=lambda r: -(perf.get(r["id"]) or 0))[:240]
+    falias = {f"F{n + 1:02d}": f for n, f in enumerate(fmts)}
+    ftext = "\n".join(f"{a} | {f['name']} | {f['definition']}" for a, f in falias.items())
+    batches = [rest[i:i + 40] for i in range(0, len(rest), 40)]
+
+    def one(batch):
+        valias = {f"V{n + 1:02d}": r for n, r in enumerate(batch)}
+        lines = []
+        for a, r in valias.items():
+            d = json.loads(r["data"])
+            lines.append(" | ".join([a, r["platform"], d.get("visual", ""), d.get("hook_type", ""), (d.get("hook_quote") or "")[:90],
+                                     (d.get("what_happens") or "")[:220], "; ".join(d.get("structure") or [])[:240]]))
+        try:
+            data = llm.parse_json(llm.chat("assign", ASSIGN.format(formats=ftext, lines="\n".join(lines)), max_tokens=1500))
+        except Exception:
+            data = None
+        return valias, data
+
+    from concurrent.futures import ThreadPoolExecutor
+    add, bad = {}, 0
+    with ThreadPoolExecutor(5) as ex:
+        for valias, data in ex.map(one, batches):
+            if not isinstance(data, dict):
+                ground(db, run_id, "assign", "no valid reply for a batch", len(valias))
+                continue
+            for va, fa in data.items():
+                if str(fa).lower() == "none":
+                    continue
+                if va not in valias or fa not in falias:
+                    bad += 1
+                    ground(db, run_id, "assign", "reply names an id that is not in the request", f"{va} -> {fa}")
+                    continue
+                add.setdefault(falias[fa]["id"], []).append(valias[va]["id"])
+    llm.flush_usage(db, run_id)
+    n = 0
+    for f in fmts:
+        extra = add.get(f["id"], [])
+        if not extra:
+            continue
+        ids = json.loads(f["example_ids"]) + extra
+        ids.sort(key=lambda i: -(perf.get(i) or 0))
+        db.execute("UPDATE formats SET example_ids=? WHERE run_id=? AND id=?", (json.dumps(ids), run_id, f["id"]))
+        n += len(extra)
+    db.commit()
+    log(f"  assign: {n} more videos joined a format, {bad} removed by the check, {len(rest)} videos read")
+    return n
+
+
 def _safe(fn, arg):
     try:
         return fn(arg)
