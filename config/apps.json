@@ -1,0 +1,208 @@
+{
+  "_doc": "Hand-written profile for each app. Live numbers (installs, rank) come from the public publik feed, not from this file.",
+  "max_evaluated_apps": 6,
+  "weight_floor": 0.05,
+  "apps": {
+    "cue": {
+      "focus": true,
+      "label": "Cue",
+      "audience": "Students and early-career people who have job interviews, sales calls and online meetings.",
+      "what": "A free, open-source AI copilot that floats over the screen in meetings and interviews and gives live answers. It replaces Cluely.",
+      "youtube_hashtags": [
+        "cluely",
+        "interviewtips",
+        "jobinterview",
+        "codinginterview",
+        "leetcode",
+        "interviewprep",
+        "jobsearch",
+        "salestips",
+        "corporatehumor",
+        "softwareengineer"
+      ],
+      "youtube_queries": [
+        "cluely",
+        "ai interview assistant",
+        "ai cheating interview",
+        "ai meeting copilot",
+        "caught using ai in interview"
+      ],
+      "tiktok_accounts": [
+        "cluely",
+        "otter.ai",
+        "lockedinai",
+        "erinmcgoff",
+        "jerryjhlee",
+        "wonsulting",
+        "corporatenatalie",
+        "loewhaley",
+        "sajjaadkhader"
+      ],
+      "instagram_seeds": [],
+      "news_queries": [
+        "Cluely",
+        "AI interview cheating",
+        "AI meeting assistant"
+      ]
+    },
+    "publikclip": {
+      "focus": true,
+      "label": "Publik Clip",
+      "audience": "Creators, podcasters, streamers and people who start with clipping to earn money.",
+      "what": "A free, open-source desktop app that turns one long video into scored vertical clips. It replaces OpusClip.",
+      "youtube_hashtags": [
+        "opusclip",
+        "clipping",
+        "contentcreator",
+        "videoediting",
+        "podcastclips",
+        "clipfarming",
+        "capcut",
+        "editingtips",
+        "growontiktok",
+        "whop"
+      ],
+      "youtube_queries": [
+        "opus clip",
+        "clipping money",
+        "ai video clipper",
+        "how to make viral clips",
+        "clip farming"
+      ],
+      "tiktok_accounts": [
+        "opusclip",
+        "submagic.co",
+        "capcut",
+        "veedstudio",
+        "descriptapp",
+        "riverside.fm",
+        "clipping.com",
+        "kapwing",
+        "invideo.io",
+        "colinandsamir"
+      ],
+      "instagram_seeds": [],
+      "news_queries": [
+        "OpusClip",
+        "clipping creators",
+        "short-form video creators"
+      ]
+    },
+    "nitroai": {
+      "focus": true,
+      "label": "Nitro AI",
+      "audience": "High-school and college students who study for exams.",
+      "what": "A free, open-source app that turns a lecture, PDF or video into notes, flashcards and quizzes. It replaces Turbo AI.",
+      "youtube_hashtags": [
+        "studytok",
+        "turboai",
+        "studyhacks",
+        "studytips",
+        "finalsweek",
+        "collegelife",
+        "examseason",
+        "studywithme",
+        "notetaking",
+        "studentlife"
+      ],
+      "youtube_queries": [
+        "turbo ai study",
+        "ai study app",
+        "ai notes lecture",
+        "how to study faster ai",
+        "ai flashcards quiz"
+      ],
+      "tiktok_accounts": [
+        "getturboai",
+        "turbolearn",
+        "studyfetch",
+        "quizlet",
+        "quizard.ai",
+        "mindgrasp.ai",
+        "gizmo.ai",
+        "remnote",
+        "medschoolbro",
+        "studywithjess",
+        "goodnotes.app",
+        "learnkori"
+      ],
+      "instagram_seeds": [],
+      "news_queries": [
+        "Turbo AI study app",
+        "AI in college classrooms",
+        "students ChatGPT exams"
+      ]
+    },
+    "ghost": {
+      "label": "Ghost",
+      "audience": "Phone users who want to set the location of their phone, for games and for apps that use location.",
+      "what": "A free desktop app that sets a phone location or follows a route over USB or Wi-Fi.",
+      "youtube_hashtags": [
+        "pokemongo",
+        "locationchanger",
+        "iphonetricks",
+        "life360"
+      ],
+      "youtube_queries": [
+        "change iphone location",
+        "fake gps iphone"
+      ],
+      "tiktok_accounts": [],
+      "news_queries": [
+        "Pokemon Go",
+        "location sharing app"
+      ]
+    },
+    "nus": {
+      "builder_app": true,
+      "label": "Nus Companion",
+      "audience": "Computer users who want voice help on what is on their screen.",
+      "what": "An assistant that answers questions about the screen by voice or text, points and can act. It replaces Clicky.",
+      "youtube_hashtags": [
+        "aiassistant",
+        "productivityhacks",
+        "macapps"
+      ],
+      "youtube_queries": [
+        "ai screen assistant mac"
+      ],
+      "tiktok_accounts": [],
+      "news_queries": [
+        "AI computer use agent",
+        "AI assistant Mac"
+      ]
+    },
+    "spotless": {
+      "builder_app": true,
+      "label": "Spotless",
+      "audience": "Music listeners who do not want to pay for Spotify.",
+      "what": "A free Mac app for music, podcasts and audiobooks with no ads. It replaces Spotify.",
+      "youtube_hashtags": [
+        "spotify",
+        "spotifywrapped",
+        "musictok",
+        "freemusic"
+      ],
+      "youtube_queries": [
+        "spotify premium free alternative"
+      ],
+      "tiktok_accounts": [],
+      "news_queries": [
+        "Spotify price",
+        "Spotify Wrapped"
+      ]
+    }
+  },
+  "public": {
+    "label": "General public",
+    "audience": "The general short-form audience in the United States, age 16 to 35.",
+    "what": "No product. Judge only how much a wide audience cares about this now."
+  },
+  "seed_reels": [],
+  "models": {
+    "describe": "publik-fast",
+    "group": "publik-smart",
+    "evaluate": "publik-balanced",
+    "evaluate_news": "publik-fast"
+  }
+}

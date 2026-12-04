@@ -1,0 +1,41 @@
+"""Stage 1 and 2. Run each collector. One failed source does not stop the run."""
+import json
+from .collectors import apps, news, video
+from .db import upsert_item
+from .util import log, now
+
+
+
+def _status(db, run_id, source, ok, count, error=""):
+    db.execute("INSERT OR REPLACE INTO source_status VALUES(?,?,?,?,?)", (run_id, source, int(ok), count, error[:600]))
+    db.commit()
+    log(f"  {source}: {'ok' if ok else 'FAILED'} {count} {error[:120]}")
+
+
+def run(db, run_id):
+    try:
+        n = apps.collect(db, run_id)
+        _status(db, run_id, "publik feed", True, n)
+    except Exception as ex:
+        _status(db, run_id, "publik feed", False, 0, str(ex))
+        raise  # no app context means no run
+
+    for name, fn in news.SOURCES.items():
+        try:
+            items = fn()
+            for it in items:
+                upsert_item(db, run_id, it)
+            _status(db, run_id, name, True, len(items))
+        except Exception as ex:
+            _status(db, run_id, name, False, 0, str(ex))
+
+    for name, fn in (("youtube", lambda: video.youtube(db)), ("tiktok", video.tiktok), ("instagram seeds", video.instagram_seeds)):
+        try:
+            items, fails = fn()
+            for it in items:
+                upsert_item(db, run_id, it)
+            _status(db, run_id, name, True, len(items), ("partial: " + "; ".join(fails)) if fails else "")
+        except Exception as ex:
+            _status(db, run_id, name, False, 0, str(ex))
+
+    db.commit()
