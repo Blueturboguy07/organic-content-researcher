@@ -1,7 +1,8 @@
 """Stage 1 and 2. Run each collector. One failed source does not stop the run."""
 import json
-from .collectors import apps, news, video
+from .collectors import apps, news, social, video
 from .db import upsert_item
+from . import util
 from .util import log, now
 
 
@@ -20,6 +21,8 @@ def run(db, run_id):
         _status(db, run_id, "publik feed", False, 0, str(ex))
         raise  # no app context means no run
 
+    slugs = [r["slug"] for r in apps.evaluated_apps(db)]
+    util.ACTIVE = set(slugs)  # collectors search only for the apps that are on
     for name, fn in news.SOURCES.items():
         try:
             items = fn()
@@ -29,7 +32,8 @@ def run(db, run_id):
         except Exception as ex:
             _status(db, run_id, name, False, 0, str(ex))
 
-    for name, fn in (("youtube", lambda: video.youtube(db)), ("tiktok", video.tiktok), ("instagram seeds", video.instagram_seeds)):
+    for name, fn in (("youtube", lambda: video.youtube(db)), ("tiktok", video.tiktok), ("instagram seeds", video.instagram_seeds),
+                     ("publik social (paid)", lambda: social.collect(slugs))):
         try:
             items, fails = fn()
             for it in items:

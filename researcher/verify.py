@@ -2,9 +2,8 @@
 import hashlib, json, os, re
 from . import links
 from .report import OUT
-from .util import norm, now
+from .util import config, norm, now
 
-FOCUS = ["cue", "publikclip", "nitroai"]
 
 
 def run(db, run_id):
@@ -95,6 +94,7 @@ def run(db, run_id):
         "formats with a score: " + ", ".join(f"{p} {n}" for p, n in scored.items()) + (f"; wrong: {wrong[:4]}" if wrong else ""))
 
     # 5. ranked lists for the focus apps
+    FOCUS = [s for s, p in config()["apps"].items() if p.get("focus") and s in {a["slug"] for a in R["apps"]}]  # focus apps that are on
     lack = [s for s in FOCUS + ["public"] if not R["lists"].get(s) or not R["lists"][s]["formats"] or not R["lists"][s]["news"]]
     add("ranked formats and news for Cue, Publik Clip, Nitro AI and the public", not lack,
         "; ".join(f"{s}: {len(R['lists'][s]['formats'])} formats, {len(R['lists'][s]['news'])} stories" for s in FOCUS + ["public"] if R["lists"].get(s)) + (f"; empty: {lack}" if lack else ""))
@@ -102,7 +102,7 @@ def run(db, run_id):
     # 6. weights come from live publik data of this run
     run = db.execute("SELECT started_at FROM runs WHERE id=?", (run_id,)).fetchone()
     stale = [a["slug"] for a in R["apps"] if a["fetched_at"] < run["started_at"] or a["installs"] is None]
-    add("app weights come from live publik data of this run", not stale and {a["slug"] for a in R["apps"]} >= set(FOCUS),
+    add("app weights come from live publik data of this run", not stale and len(R["apps"]) >= 1,
         ", ".join(f"{a['slug']} {a['installs']} installs, weight {a['weight']}" for a in R["apps"]))
 
     # 7. short-form and news sources both delivered

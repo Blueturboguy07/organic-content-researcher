@@ -2,7 +2,7 @@
 import email.utils, html, json, re, time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
-from ..util import h, http, http_json
+from ..util import h, http, http_json, active_config
 
 GN_TOPICS = ["WORLD", "NATION", "BUSINESS", "TECHNOLOGY", "ENTERTAINMENT", "SPORTS", "SCIENCE", "HEALTH"]
 
@@ -127,7 +127,7 @@ def nichenews():
     """Google News search for the news queries in each app profile. Real articles from the last 7 days."""
     import os, urllib.parse
     from ..util import ROOT, load_json
-    cfg = load_json(os.path.join(ROOT, "config", "apps.json"))
+    cfg = active_config()
     out, seen = [], {}
     for slug, p in cfg["apps"].items():
         for q in p.get("news_queries", []):

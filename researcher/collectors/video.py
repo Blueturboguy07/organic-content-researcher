@@ -4,13 +4,13 @@ All numbers come from the platform page through yt-dlp. Nothing is written to di
 """
 import json, os, re, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from ..util import ROOT, load_json, log, now, ytdlp_json, http
+from ..util import ROOT, load_json, log, now, ytdlp_json, http, active_config
 
 MAX_SHORT = 185  # seconds
 
 
 def _cfg():
-    return load_json(os.path.join(ROOT, "config", "apps.json"))
+    return active_config()
 
 
 def _hashtag_lists(per_list=30):

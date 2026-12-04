@@ -7,13 +7,21 @@ Each item on the page is real. It has a source link that opens and numbers from 
 ## Run
 
 ```sh
-./run.sh                      # fetch, score, describe, group, evaluate, rank, build the page, verify
-python3 -m researcher serve   # then open http://localhost:8765/hot-now.html
+python3 -m researcher serve   # then open http://localhost:8765/
+./run.sh                      # the same run from the terminal: fetch, score, describe, group, evaluate, rank, build the page, verify
+python3 -m researcher apps    # the list of apps; also: apps sync | add owner/repo | on SLUG | off SLUG | remove SLUG
 python3 -m researcher status  # last runs and the number of passes in a row
 python3 -m unittest discover tests
 ```
 
-A run takes about 8 minutes. The page is `out/hot-now.html`. Use `serve` to play the videos inside the page: the YouTube player does not start from a `file://` address.
+The page at `http://localhost:8765/` has 4 steps:
+
+1. Sign in with publik.
+2. Select the apps to research. Your publik apps appear in the list automatically.
+3. Add a GitHub repo, if the project is not on publik.
+4. Press Run now. Then open the Hot now page.
+
+A run takes about 8 minutes. The page is `out/hot-now.html`. The server listens on this computer only.
 
 ## What you need
 
@@ -21,7 +29,21 @@ A run takes about 8 minutes. The page is `out/hot-now.html`. Use `serve` to play
 |---|---|
 | Python 3.11 or later | No packages to install. Standard library only. |
 | `yt-dlp` and `ffmpeg` on the PATH | Public list pages and video frames. Frames stay in memory. No video goes to disk. |
-| A key for an OpenAI-compatible chat API | Default: publik API. Put the key in `~/.config/publik/api-key`, or set `LLM_API_KEY`. Set `LLM_BASE_URL` for a different provider. |
+| A publik account | Sign in with publik on the page. The account pays for the AI calls and for the Instagram and TikTok search. |
+
+To use a key of your own for the AI calls: set `LLM_API_KEY` and `LLM_BASE_URL` (an OpenAI-compatible chat API). The paid Instagram and TikTok search always needs a publik key.
+
+## Apps
+
+| Source | How it gets into the list |
+|---|---|
+| Built-in profiles | `config/apps.json`, written by hand. |
+| Your publik apps | Automatic after Sign in with publik. The app reads `GET /api/v1/account/sources` of publik API. |
+| A GitHub repo | Step 3 of the page. When your publik account has a GitHub sign-in, the page lists your public repos. If not, press Connect GitHub one time. You can also type any public `owner/name`. |
+
+An imported app gets its search words (audience, hashtags, queries) from an LLM that reads the real description and README. The words only steer the searches. Each video and each number still comes from a fetch. Imported apps are stored in `config/apps.local.json` (not in git). Edit that file to correct the words.
+
+A run researches 10 apps at most. A GitHub repo has no installs, so it gets the lowest app weight.
 
 ## Pipeline
 
@@ -76,7 +98,7 @@ The "Sources and checks" tab on the page shows each thing that the checks remove
 
 ## Configuration
 
-`config/apps.json` holds a profile for each app: what it is, its audience, YouTube hashtags and search queries, TikTok accounts, news queries. Change this file to change the niches. Live numbers never come from this file.
+`config/apps.json` holds a hand-written profile for each built-in app: what it is, its audience, YouTube hashtags and search queries, TikTok accounts, news queries. Change this file to change the niches. Live numbers never come from this file.
 
 `config/seeds.local.json` (not in git) can hold your own reels: `{"seed_reels": ["https://www.instagram.com/reel/..."]}`.
 
@@ -84,13 +106,17 @@ The "Sources and checks" tab on the page shows each thing that the checks remove
 
 ```sh
 # every day at 08:00
-(crontab -l; echo "0 8 * * * cd $PWD && ./run.sh >> data/run.log 2>&1") | crontab -
+(crontab -l; echo "0 8 * * * cd $PWD && ./run.sh >> data/cron.log 2>&1") | crontab -
 ```
+
+## Paid Instagram and TikTok search
+
+The collector `researcher/collectors/social.py` calls `POST /api/v1/social` of publik API for the first hashtags of each app. publik charges $0.005 for each result. `social` in `config/apps.json` sets the number of hashtags, the results for each search and `max_usd_per_run`, which is a hard limit (default $1.50). When the line is not available, the run continues with the free sources and the page shows the failed source.
 
 ## Limits
 
-- Instagram has no public search and no public view count. Only seed reels are fetched, with likes and comments. They get no performance score.
-- TikTok has no public search. The researcher reads the accounts in the config.
+- Instagram has no public search and no public view count. Instagram data comes only from the paid search and from seed reels. Seed reels have likes and comments and get no performance score.
+- TikTok has no public search. The free collector reads the accounts in the config. The paid search reads hashtags.
 - YouTube is read through public list pages and channel feeds. A Short is used only when the channel feed gives its exact upload time (the last 15 uploads of the channel).
 - The LLM sees frames and the caption, not the audio.
 - GDELT refuses many requests. The run continues without it.

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from . import llm
 from .collectors.apps import evaluated_apps
 from .db import ground
-from .util import ROOT, load_json, log
+from .util import ROOT, load_json, log, config
 import os
 
 STORIES_TOP = 45
@@ -109,7 +109,7 @@ def run(db, run_id):
 
 
 def _run(db, run_id, kinds):
-    cfg = load_json(os.path.join(ROOT, "config", "apps.json"))
+    cfg = config()
     apps = evaluated_apps(db)
     fmts, top, niche, vids = _targets(db, run_id, apps)
     jobs = []

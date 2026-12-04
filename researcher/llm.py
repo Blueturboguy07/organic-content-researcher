@@ -1,6 +1,6 @@
 """One small client for an OpenAI-compatible chat endpoint. Default: publik API."""
 import json, os, re, threading, time, urllib.request, urllib.error
-from .util import ROOT, load_json, now
+from .util import ROOT, load_json, now, config
 
 BASE = os.environ.get("LLM_BASE_URL", "https://publikhq.com/api/v1")
 _local = threading.local()
@@ -9,17 +9,15 @@ USAGE = []  # (stage, model, micros, ok)
 
 
 def _key():
-    k = os.environ.get("LLM_API_KEY") or os.environ.get("PUBLIK_API_KEY")
+    from . import account
+    k = os.environ.get("LLM_API_KEY") or account.publik_key()
     if not k:
-        try:
-            k = open(os.path.expanduser("~/.config/publik/api-key")).read().strip()
-        except FileNotFoundError:
-            raise RuntimeError("no LLM key: set LLM_API_KEY, or put a publik API key in ~/.config/publik/api-key")
+        raise RuntimeError("no key: run `python3 -m researcher signin`, or set LLM_API_KEY")
     return k
 
 
 def model_for(stage):
-    cfg = load_json(os.path.join(ROOT, "config", "apps.json")) or {}
+    cfg = config()
     return os.environ.get("LLM_MODEL_" + stage.upper()) or cfg.get("models", {}).get(stage, "publik-fast")
 
 

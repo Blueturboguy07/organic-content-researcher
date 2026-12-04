@@ -1,6 +1,6 @@
 """Command line. `python3 -m researcher run` makes the Hot now page and verifies it."""
 import fcntl, json, os, sys, time, traceback
-from . import collect, db as D, describe, evaluate, group, llm, measure, page, report, verify
+from . import account, collect, db as D, describe, evaluate, group, llm, measure, page, report, verify
 from .util import ROOT, log, now
 
 
@@ -15,6 +15,7 @@ def _lock():
 
 
 def run():
+    account.gate()  # Sign in with publik, unless the person gave a key of their own
     lock = _lock()
     db = D.connect()
     run_id = db.execute("INSERT INTO runs(started_at,status) VALUES(?,?)", (now(), "running")).lastrowid
@@ -70,10 +71,34 @@ def status():
 
 
 def serve(port=8765):
-    import functools, http.server
-    h = functools.partial(http.server.SimpleHTTPRequestHandler, directory=os.path.join(ROOT, "out"))
-    print(f"Open http://localhost:{port}/hot-now.html   (Ctrl+C stops the server)")
-    http.server.ThreadingHTTPServer(("127.0.0.1", port), h).serve_forever()
+    from . import app
+    if os.environ.get("PUBLIK_SELF_TEST"):
+        account.gate()  # prints the self-test line and exits
+    app.serve(port)
+
+
+def apps_cmd(args):
+    """apps | apps sync | apps add owner/repo | apps on SLUG | apps off SLUG | apps remove SLUG"""
+    from .collectors import apps as A
+    if args[:1] == ["sync"]:
+        new, fails = account.sync_publik_apps()
+        print(f"new publik apps in the list: {new or 'none'}" + (f"; problems: {fails}" if fails else ""))
+    elif args[:1] == ["add"] and len(args) == 2:
+        account.gate()
+        print("added:", account.import_repo(args[1]))
+    elif args[:1] in (["on"], ["off"]) and len(args) == 2:
+        account.set_enabled(args[1], args[0] == "on")
+    elif args[:1] == ["remove"] and len(args) == 2:
+        account.remove(args[1])
+    elif args:
+        print(apps_cmd.__doc__)
+        return 2
+    db = D.connect()
+    on = {r["slug"] for r in A.evaluated_apps(db)}
+    from .util import config
+    for slug, p in sorted(config()["apps"].items(), key=lambda kv: (kv[0] not in on, kv[0])):
+        print(f"{'on ' if slug in on else 'off'}  {slug:34} {p.get('source') or 'built in':9} {p.get('label') or ''}")
+    return 0
 
 
 def main():
@@ -84,6 +109,17 @@ def main():
         return status()
     if cmd == "serve":
         return serve(int(sys.argv[2]) if len(sys.argv) > 2 else 8765)
+    if cmd == "signin":
+        from . import publik
+        g = publik.ensure_signed_in()
+        print("You are signed in to publik.")
+        return 0
+    if cmd == "apps":
+        try:
+            return apps_cmd(sys.argv[2:])
+        except ValueError as ex:
+            print(ex)
+            return 1
     if cmd == "verify":
         db = D.connect()
         rid = db.execute("SELECT MAX(id) FROM runs").fetchone()[0]
@@ -91,7 +127,7 @@ def main():
         for c in res["checks"]:
             print(("PASS  " if c["pass"] else "FAIL  ") + c["check"] + " — " + c["detail"][:300])
         return 0 if res["pass"] else 1
-    print("usage: python3 -m researcher [run|status|serve|verify]")
+    print("usage: python3 -m researcher [run|serve|signin|apps|status|verify]")
     return 2
 
 

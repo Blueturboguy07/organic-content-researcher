@@ -3,7 +3,7 @@ import json, os, time
 from . import links
 from .collectors.apps import evaluated_apps
 from .db import ground
-from .util import ROOT, load_json, log
+from .util import ROOT, load_json, log, config
 
 OUT = os.path.join(ROOT, "out")
 MIN_REL = 2
@@ -61,7 +61,7 @@ def _video(db, run_id, iid):
 
 def build(db, run_id):
     os.makedirs(OUT, exist_ok=True)
-    cfg = load_json(os.path.join(ROOT, "config", "apps.json"))
+    cfg = config()
     apps = evaluated_apps(db)
     evals = {}
     for e in db.execute("SELECT * FROM evals WHERE run_id=?", (run_id,)):
@@ -95,7 +95,7 @@ def build(db, run_id):
             "SELECT perf FROM scores WHERE run_id=? AND item_id=?", (run_id, p[0])).fetchone()["perf"] or 0))
         outl[slug] = picks[:OUTLIERS_PER_APP + 6]
         want_videos |= {p[0] for p in picks[:OUTLIERS_PER_APP + 6]}
-    seeds = [r["id"] for r in db.execute("SELECT id FROM items WHERE platform='instagram' AND last_run=?", (run_id,))]
+    seeds = [r["id"] for r in db.execute("SELECT id FROM items WHERE platform='instagram' AND last_run=? AND extra LIKE '%\"seed\": true%'", (run_id,))]
     want_videos |= set(seeds)
     for slug in [a["slug"] for a in apps] + ["public"]:
         ranked = sorted((e for tid, e in evals.get(slug, {}).items() if tid in stories and e["relevance"] >= MIN_REL),

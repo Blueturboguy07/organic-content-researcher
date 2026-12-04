@@ -66,3 +66,28 @@ def load_json(path, default=None):
             return json.load(f)
     except FileNotFoundError:
         return default
+
+
+SOCIAL_DEFAULTS = {"enabled": True, "instagram_hashtags_per_app": 2, "tiktok_hashtags_per_app": 1, "limit": 15, "max_usd_per_run": 1.5}
+LOCAL_CONFIG = os.path.join(ROOT, "config", "apps.local.json")  # imported apps and the on/off list; not in git
+
+
+def config():
+    """config/apps.json, plus the apps this computer imported (config/apps.local.json). A hand-written profile wins."""
+    cfg = dict(load_json(os.path.join(ROOT, "config", "apps.json")) or {})
+    local = load_json(LOCAL_CONFIG, {}) or {}
+    cfg["apps"] = {**(local.get("apps") or {}), **(cfg.get("apps") or {})}
+    cfg["enabled"] = local.get("enabled")
+    cfg["social"] = {**SOCIAL_DEFAULTS, **(cfg.get("social") or {}), **(local.get("social") or {})}
+    return cfg
+
+
+ACTIVE = None  # the slugs of the apps this run researches; set by the collect stage
+
+
+def active_config():
+    """config() with only the apps of this run, for the collectors."""
+    cfg = config()
+    if ACTIVE is not None:
+        cfg["apps"] = {s: p for s, p in cfg["apps"].items() if s in ACTIVE}
+    return cfg

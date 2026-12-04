@@ -114,7 +114,7 @@ def pick(db, run_id):
             add(r, "n:" + n + ":" + r["platform"], PER_NICHE)
     for r in rows:
         add(r, "p:" + r["platform"], PER_PLATFORM + per.get("p:" + r["platform"], 0) * 0)
-    for r in db.execute("SELECT i.*, NULL AS perf FROM items i WHERE platform='instagram' AND last_run=?", (run_id,)):
+    for r in db.execute("SELECT i.*, NULL AS perf FROM items i WHERE platform='instagram' AND last_run=? AND extra LIKE '%\"seed\": true%'", (run_id,)):
         if r["id"] not in seen:
             seen.add(r["id"])
             chosen.append(r)
