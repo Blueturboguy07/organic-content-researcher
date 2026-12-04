@@ -7,6 +7,7 @@ Each item on the page is real. It has a source link that opens and numbers from 
 ## Run
 
 ```sh
+./setup.sh                    # one time: installs yt-dlp and ffmpeg with Homebrew when they are missing
 python3 -m researcher serve   # then open http://localhost:8765/
 ./run.sh                      # the same run from the terminal: fetch, score, describe, group, evaluate, rank, build the page, verify
 python3 -m researcher apps    # the list of apps; also: apps sync | add owner/repo | on SLUG | off SLUG | remove SLUG

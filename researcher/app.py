@@ -1,5 +1,5 @@
 """The local app: a setup page (sign in, apps, GitHub repos, run) and the Hot now page. Listens on this computer only."""
-import functools, http.server, json, os, subprocess, sys, threading, time
+import functools, http.server, json, os, shutil, subprocess, sys, threading, time
 from . import account, db as D, publik
 from .collectors import apps as A
 from .util import ROOT, config, log
@@ -51,7 +51,8 @@ def state(fresh=False):
     return {"who": who, "apps": apps, "max_apps": A.HARD_CAP, "github": gh, "sources_error": src.get("error"), "note": note,
             "run": {"running": bool(p and p.poll() is None), "last": dict(last) if last else None,
                     "page": os.path.exists(os.path.join(OUT, "hot-now.html"))},
-            "social": {"enabled": s["enabled"], "max_usd": s["max_usd_per_run"]}, "version": publik.APP_VERSION}
+            "social": {"enabled": s["enabled"], "max_usd": s["max_usd_per_run"]}, "version": publik.APP_VERSION,
+            "tools_missing": [t for t in ("yt-dlp", "ffmpeg") if not shutil.which(t)]}
 
 
 def start_run():
@@ -194,7 +195,7 @@ function run(){const r=S.run,l=r.last;return `<h2>4. Run</h2><p class="note">One
  <button class="pri" ${r.running||busy?'disabled':''} onclick="act('run','/api/run',{},'The run started.')">${r.running?'A run is in progress…':'Run now'}</button>
  ${r.page?'<a class="btn" href="/hot-now.html">Open the Hot now page</a>':''}
  ${l?`<p class="note" style="margin-top:10px">Last run: number ${l.id}, ${E(l.status)}${l.finished_at?', '+new Date(l.finished_at*1000).toLocaleString():''}.</p>`:''}<pre id="log" hidden></pre>`}
-function draw(){if(!S)return;const keep=$('#repo')?.value;$('#root').innerHTML=[account(),apps(),github(),run()].map(x=>`<div class="card">${x}</div>`).join('');if(keep)$('#repo').value=keep;tick()}
+function draw(){if(!S)return;const keep=$('#repo')?.value;$('#root').innerHTML=(S.tools_missing.length?`<div class="card bad">These tools are not installed: ${E(S.tools_missing.join(', '))}. Run ./setup.sh in the app folder. Then reload this page.</div>`:'')+[account(),apps(),github(),run()].map(x=>`<div class="card">${x}</div>`).join('');if(keep)$('#repo').value=keep;tick()}
 async function tick(){if(!S)return;try{const d=await api('/api/log');const p=$('#log');if(p&&(d.running||d.lines.length)){p.hidden=false;p.textContent=d.lines.join('\n');p.scrollTop=p.scrollHeight}
  if(S.run.running&&!d.running)await load(1)}catch(e){}}
 setInterval(tick,4000);load();
