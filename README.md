@@ -22,7 +22,7 @@ The page at `http://localhost:8765/` has 4 steps:
 3. Add a GitHub repo, if the project is not on publik.
 4. Press Run now. Then open the Hot now page.
 
-A run takes about 8 minutes. The page is `out/hot-now.html`. The server listens on this computer only.
+A run takes 8 to 18 minutes. The page is `out/hot-now.html`. The server listens on this computer only.
 
 ## What you need
 
@@ -112,7 +112,14 @@ The "Sources and checks" tab on the page shows each thing that the checks remove
 
 ## Paid Instagram and TikTok search
 
-The collector `researcher/collectors/social.py` calls `POST /api/v1/social` of publik API for the first hashtags of each app. publik charges $0.005 for each result. `social` in `config/apps.json` sets the number of hashtags, the results for each search and `max_usd_per_run`, which is a hard limit (default $1.50). When the line is not available, the run continues with the free sources and the page shows the failed source.
+The collector `researcher/collectors/social.py` calls `POST /api/v1/social` of publik API for the first hashtags of each app.
+
+| Platform | What it asks for | Price |
+|---|---|---|
+| Instagram | Reels of the hashtag | $0.005 for each result |
+| TikTok | Videos of the last month for the hashtag, most liked first (`recent: true`) | $0.01 for each result |
+
+`social` in `config/apps.json` sets the number of hashtags, the results for each search and `max_usd_per_run`, which is a hard limit (default $2.00). When the line is not available, the run continues with the free sources and the page shows the failed source.
 
 ## Limits
 

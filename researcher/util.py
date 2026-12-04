@@ -68,7 +68,7 @@ def load_json(path, default=None):
         return default
 
 
-SOCIAL_DEFAULTS = {"enabled": True, "instagram_hashtags_per_app": 2, "tiktok_hashtags_per_app": 1, "limit": 15, "max_usd_per_run": 1.5}
+SOCIAL_DEFAULTS = {"enabled": True, "instagram_hashtags_per_app": 2, "tiktok_hashtags_per_app": 1, "limit": 15, "max_usd_per_run": 2.0}
 LOCAL_CONFIG = os.path.join(ROOT, "config", "apps.local.json")  # imported apps and the on/off list; not in git
 
 

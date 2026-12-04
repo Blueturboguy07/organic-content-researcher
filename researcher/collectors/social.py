@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .. import account, llm, publik
 from ..util import config, now
 
-PRICE_USD = 0.005  # per result; the real charge comes back with each answer
+PRICE_USD = {"instagram": 0.005, "tiktok": 0.01}  # per result; TikTok uses recent=true (last month, most liked). The real charge comes back with each answer.
 
 
 def _epoch(iso):
@@ -31,8 +31,14 @@ def jobs(slugs):
     merged = {}
     for platform, tag, slug in rounds:
         merged.setdefault((platform, tag), []).append(slug)
-    allowed = int(s["max_usd_per_run"] / (s["limit"] * PRICE_USD))
-    return [(p, t, sorted(set(ns))) for (p, t), ns in merged.items()][:allowed], len(merged)
+    todo, spend = [], 0.0
+    for (p, t), ns in merged.items():  # in round order, until the spend limit
+        cost = s["limit"] * PRICE_USD[p]
+        if spend + cost > s["max_usd_per_run"] + 1e-9:
+            continue
+        spend += cost
+        todo.append((p, t, sorted(set(ns))))
+    return todo, len(merged)
 
 
 def collect(slugs):
@@ -49,7 +55,7 @@ def collect(slugs):
     def one(job):
         platform, tag, niches = job
         try:
-            st, body = publik._http("POST", f"{account.API}/social", {"platform": platform, "mode": "hashtag", "query": tag, "limit": s["limit"]}, key=key, timeout=260)
+            st, body = publik._http("POST", f"{account.API}/social", {"platform": platform, "mode": "hashtag", "query": tag, "limit": s["limit"], **({"recent": True} if platform == "tiktok" else {})}, key=key, timeout=260)
         except OSError as ex:
             return job, None, f"{platform} #{tag}: not reachable ({ex})"
         if st != 200:
@@ -74,7 +80,7 @@ def collect(slugs):
             out.append({"id": f"{short}:{r['id']}", "kind": "video", "platform": platform, "url": r["url"],
                         "title": (r.get("caption") or "")[:120], "text": r.get("caption") or "", "author": r.get("author") or "",
                         "published_at": _epoch(r.get("published_at")), "duration": r.get("duration_seconds"), "enriched_at": now(),
-                        "extra": {"thumb": r.get("thumbnail_url"), "found_by": f"#{tag} (publik API)"}, "niches": niches,
+                        "extra": {"thumb": r.get("thumbnail_url"), "found_by": f"#{tag} (publik API" + (", last month by likes)" if platform == "tiktok" else ")")}, "niches": niches,
                         "metrics": {"views": r.get("views"), "likes": r.get("likes"), "comments": r.get("comments"),
                                     "shares": r.get("shares"), "saves": r.get("saves")}})
     if wanted > len(todo):
