@@ -21,19 +21,42 @@ CREATE TABLE IF NOT EXISTS formats(run_id INT, id TEXT, name TEXT, definition TE
   perf REAL, PRIMARY KEY(run_id, id));
 CREATE TABLE IF NOT EXISTS evals(run_id INT, target_id TEXT, app TEXT, relevance INT, reason TEXT, angle TEXT,
   PRIMARY KEY(run_id, target_id, app));
+CREATE TABLE IF NOT EXISTS judgements(run_id INT, item_id TEXT, relevance INT, sure REAL, reason TEXT, source TEXT,
+  PRIMARY KEY(run_id, item_id));
 CREATE TABLE IF NOT EXISTS link_checks(url TEXT PRIMARY KEY, ok INT, status INT, checked_at INT);
 CREATE TABLE IF NOT EXISTS llm_log(run_id INT, stage TEXT, model TEXT, micros INT, ok INT, at INT);
 CREATE TABLE IF NOT EXISTS grounding_log(run_id INT, stage TEXT, problem TEXT, detail TEXT, at INT);
 CREATE TABLE IF NOT EXISTS yt_video_channel(video_id TEXT PRIMARY KEY, author_url TEXT, at INT);
+CREATE TABLE IF NOT EXISTS search_cache(cache_key TEXT PRIMARY KEY, platform TEXT, tag TEXT, lim INT,
+  items TEXT, fetched_at INT);
+CREATE TABLE IF NOT EXISTS edit_signals(item_id TEXT PRIMARY KEY, data TEXT, measured_at INT);
+CREATE TABLE IF NOT EXISTS format_readings(item_id TEXT PRIMARY KEY, data TEXT, reader TEXT, read_at INT);
+CREATE TABLE IF NOT EXISTS format_library(key TEXT PRIMARY KEY, data TEXT, made_at INT);
+CREATE TABLE IF NOT EXISTS format_assignments(item_id TEXT PRIMARY KEY, key TEXT, assigned_at INT);
+CREATE TABLE IF NOT EXISTS answers(id TEXT PRIMARY KEY, tool TEXT, topic TEXT, platform TEXT, days INT, asked INT,
+  returned INT, item_ids TEXT, at INT);
+CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY, words TEXT, topic TEXT, wanted INT, status TEXT, tries INT,
+  gained INT, error TEXT, asked_at INT, done_at INT);
+CREATE TABLE IF NOT EXISTS feedback(answer_id TEXT, item_id TEXT, vote INT, at INT, PRIMARY KEY(answer_id, item_id));
+CREATE TABLE IF NOT EXISTS own_posts(url TEXT PRIMARY KEY, item_id TEXT, answer_id TEXT, views INT, at INT);
+CREATE TABLE IF NOT EXISTS improvements(id INTEGER PRIMARY KEY, started_at INT, finished_at INT, status TEXT,
+  targets TEXT, error TEXT);
 CREATE INDEX IF NOT EXISTS snap_item ON snapshots(item_id, fetched_at);
+CREATE INDEX IF NOT EXISTS search_cache_lookup ON search_cache(platform, tag, fetched_at);
 """
 
 
-def connect():
-    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    db = sqlite3.connect(DB_PATH, timeout=60)
+def connect(path=None, wait=60):
+    if path is None:
+        path = DB_PATH
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    db = sqlite3.connect(path, timeout=wait)
     db.row_factory = sqlite3.Row
-    db.executescript(SCHEMA)
+    try:
+        db.executescript(SCHEMA)
+    except sqlite3.DatabaseError:
+        db.close()
+        raise
     return db
 
 
@@ -65,6 +88,9 @@ def upsert_item(db, run_id, it):
              json.dumps(extra), json.dumps(sorted(niches)), t, t, run_id, it.get("enriched_at")))
     m = it.get("metrics") or {}
     if any(v is not None for v in m.values()):
+        snap_t = it.get("fetched_at")
+        if snap_t is None:
+            snap_t = t
         prev = db.execute("SELECT * FROM snapshots WHERE item_id=? AND run_id=?", (it["id"], run_id)).fetchone()
         vals = {k: m.get(k) for k in ("views", "likes", "comments", "shares", "saves", "points", "rank")}
         if prev:  # a later, more exact fetch in the same run wins
@@ -72,7 +98,7 @@ def upsert_item(db, run_id, it):
                 if vals[k] is None:
                     vals[k] = prev[k]
         db.execute("INSERT OR REPLACE INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?)",
-                   (it["id"], run_id, t, vals["views"], vals["likes"], vals["comments"], vals["shares"],
+                   (it["id"], run_id, snap_t, vals["views"], vals["likes"], vals["comments"], vals["shares"],
                     vals["saves"], vals["points"], vals["rank"]))
 
 

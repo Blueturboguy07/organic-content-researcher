@@ -24,8 +24,25 @@ def seed(db):
 class Grounding(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._prev_db = os.environ.get("OCR_DB")
+        cls._prev_db_path = D.DB_PATH
+        fresh_path = os.path.join(tempfile.mkdtemp(), "grounding.sqlite")
+        os.environ["OCR_DB"] = fresh_path
+        D.DB_PATH = fresh_path
         cls.db = D.connect()
         seed(cls.db)
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls.db.close()
+        except Exception:
+            pass
+        D.DB_PATH = cls._prev_db_path
+        if cls._prev_db is None:
+            os.environ.pop("OCR_DB", None)
+        else:
+            os.environ["OCR_DB"] = cls._prev_db
 
     def test_group_rejects_invented_ids_and_thin_formats(self):
         reply = json.dumps([

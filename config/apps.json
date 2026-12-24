@@ -205,7 +205,9 @@
     "evaluate": "publik-balanced",
     "evaluate_news": "publik-fast",
     "assign": "publik-fast",
-    "profile": "publik-balanced"
+    "profile": "publik-balanced",
+    "judge": "publik-fast",
+    "judge_strong": "publik-balanced"
   },
   "social": {
     "_doc": "Paid Instagram and TikTok search through publik API (POST /social). Instagram: $0.005 a result. TikTok: $0.01 a result (videos of the last month, most liked first). max_usd_per_run is a hard limit.",
@@ -213,6 +215,8 @@
     "instagram_hashtags_per_app": 2,
     "tiktok_hashtags_per_app": 1,
     "limit": 15,
-    "max_usd_per_run": 2.0
+    "max_usd_per_run": 2.0,
+    "max_usd_total": 25.0,
+    "max_usd_account": 4.85
   }
 }
