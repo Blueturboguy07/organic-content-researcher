@@ -4,24 +4,41 @@ import json, os, re, urllib.parse
 from . import publik
 from .util import LOCAL_CONFIG, ROOT, config, http, http_json, load_json, log, now
 
-LEGACY_KEY = os.path.expanduser("~/.config/publik/api-key")
+_DEFAULT_LEGACY_KEY = os.path.expanduser("~/.config/publik/api-key")
+LEGACY_KEY = _DEFAULT_LEGACY_KEY
 API = publik.DEFAULT_BASE_URL
+
+
+def _legacy_key():
+    if LEGACY_KEY != _DEFAULT_LEGACY_KEY:
+        path = LEGACY_KEY
+    elif os.environ.get("HOME"):
+        path = os.path.join(os.environ["HOME"], ".config", "publik", "api-key")
+    else:
+        return None
+    try:
+        return open(path).read().strip() or None
+    except OSError:
+        return None
 
 
 def publik_key():
     """PUBLIK_API_KEY, else the key of Sign in with publik on this computer, else a key file from before the sign-in."""
-    k = os.environ.get("PUBLIK_API_KEY") or (publik.read_credential() or {}).get("key")
-    if not k:
-        try:
-            k = open(LEGACY_KEY).read().strip()
-        except OSError:
-            k = None
-    return k or None
+    for raw in (os.environ.get("PUBLIK_API_KEY"), (publik.read_credential() or {}).get("key")):
+        k = raw.strip() if isinstance(raw, str) else ""
+        if k:
+            return k
+    return _legacy_key()
 
 
 def own_key():
     """True when a key was given by hand. Then a run does not stop at the sign-in."""
-    return bool(os.environ.get("LLM_API_KEY") or os.environ.get("PUBLIK_API_KEY") or os.path.exists(LEGACY_KEY))
+    return bool(
+        (os.environ.get("LLM_API_KEY") or "").strip()
+        or (os.environ.get("LLM_COMMAND") or "").strip()
+        or (os.environ.get("PUBLIK_API_KEY") or "").strip()
+        or _legacy_key()
+    )
 
 
 def gate():
@@ -136,7 +153,174 @@ Reply with one JSON object and nothing else:
  "search_queries": ["5 short video search queries of this niche"],
  "news_queries": ["3 news search queries of this niche"]
 }}"""
+
+NICHE_PROFILE_PROMPT = """You prepare search words for a short-video researcher studying a content niche.
+Use only what the niche description says. Put the most specific niche, tool, or subtopic terms FIRST so specific videos are searched before broad umbrella tags.
+
+Niche: {name}
+Details: {line}
+{extra}
+
+Reply with one JSON object and nothing else:
+{{
+ "audience": "one sentence: who watches videos in this niche",
+ "what": "one or two sentences: what videos in this niche teach or show, in plain words",
+ "hashtags": ["8 concise 1-to-2 word hashtags (3-20 chars each, no spaces, without #), ordered from MOST SPECIFIC niche/tool/topic tags first (like claudecode, cursorai, b2bsaas, skincareroutine) to broader niche tags last; lower case, letters and digits only"],
+ "search_queries": ["5 specific short-video search queries people type on YouTube Shorts, TikTok and Reels for this exact niche"],
+ "news_queries": ["3 discussion search queries for Reddit and Hacker News in this niche"]
+}}"""
 REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
+
+_HASHTAG_FILLER = frozenset({
+    "honest", "actually", "how", "to", "get", "for", "the", "and", "with",
+    "that", "from", "your", "best", "real", "product",
+    "a", "an", "of", "in", "on", "at", "by", "is", "are", "was", "were",
+    "be", "been", "it", "its", "my", "our", "you", "we", "they", "he", "she",
+    "this", "these", "those", "about", "into", "over", "under", "just",
+    "very", "really", "true", "paying", "using", "use", "make", "making",
+    "doing", "things", "video", "videos", "short", "shorts", "reel", "reels",
+    "clip", "clips", "watch", "content", "niche", "new", "top", "good",
+    "great", "amazing", "ultimate", "simple", "easy", "fast", "quick",
+    "daily", "every", "all", "more", "most", "can", "will", "should",
+    "would", "could", "why", "what", "when", "where", "who", "without",
+    "vs", "via", "or", "but", "not", "no", "so", "if", "as", "up", "out",
+    "off",
+})
+_HASHTAG_SPLITTERS = frozenset({
+    "for", "of", "with", "in", "on", "to", "from", "and", "or", "about",
+    "that", "by", "via", "vs", "without", "into",
+})
+_SHORT_DOMAIN_TOKENS = frozenset({
+    "ai", "ui", "ux", "vr", "ar", "pr", "hr", "it", "3d", "2d", "ig", "yt", "tt",
+})
+_SUFFIX_MODIFIERS = frozenset({
+    "review", "routine", "demo", "tips", "guide", "hacks", "setup", "tools",
+    "tutorial", "blueprint",
+})
+_WEAK_STANDALONE = frozenset({
+    "first", "demo", "review", "guide", "tips", "hacks", "setup",
+})
+_DOMAIN_EXPANSIONS = {
+    "ai": "aitools",
+    "saas": "startup",
+}
+
+
+def _synthesize_hashtags_from_label(label: str, *, max_tags: int = 8, max_len: int = 20) -> list[str]:
+    """Extract crisp 1-word and 2-word root hashtags (3..20 chars) from a phrase."""
+    if not isinstance(label, str) or not label.strip():
+        return []
+    raw_tokens = re.findall(r"[a-z0-9]+", label.lower())
+    chunks: list[list[str]] = []
+    cur: list[str] = []
+    for tok in raw_tokens:
+        if tok in _HASHTAG_SPLITTERS:
+            if cur:
+                chunks.append(cur)
+                cur = []
+            continue
+        if tok in _HASHTAG_FILLER:
+            continue
+        if not any(ch.isalpha() for ch in tok):
+            continue
+        if len(tok) >= 3 or tok in _SHORT_DOMAIN_TOKENS:
+            cur.append(tok)
+    if cur:
+        chunks.append(cur)
+
+    all_tokens = [tok for ch in chunks for tok in ch]
+    if not all_tokens:
+        return []
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(tag: str) -> bool:
+        if 3 <= len(tag) <= max_len and tag not in seen and any(ch.isalpha() for ch in tag):
+            seen.add(tag)
+            candidates.append(tag)
+            return True
+        return False
+
+    # 1. Adjacent 2-word pairs within each phrase chunk
+    for ch in chunks:
+        for i in range(len(ch) - 1):
+            a, b = ch[i], ch[i + 1]
+            if a == b or a in _SUFFIX_MODIFIERS or b == "demo":
+                continue
+            _add(a + b)
+
+    # 2. High-signal 1-word core roots (3..20 chars)
+    cores = [t for t in all_tokens if t not in _SUFFIX_MODIFIERS and t not in _WEAK_STANDALONE]
+    mods = [t for t in all_tokens if t in _SUFFIX_MODIFIERS]
+    for tok in cores:
+        if len(tok) >= 3:
+            _add(tok)
+
+    # 3. High-signal domain expansions (e.g. ai -> aitools, saas -> startup)
+    for tok in all_tokens:
+        exp = _DOMAIN_EXPANSIONS.get(tok)
+        if exp:
+            _add(exp)
+
+    # 4. High-signal core + suffix-modifier pairs (e.g. skincare+review, acne+routine)
+    for core in cores:
+        for mod in mods:
+            if core != mod:
+                _add(core + mod)
+
+    # 5. Remaining non-weak 1-word tokens (e.g. routine)
+    for tok in all_tokens:
+        if len(tok) >= 3 and tok not in _WEAK_STANDALONE:
+            _add(tok)
+
+    return candidates[:max_tags]
+
+
+def clean_social_hashtags(tags, label="", *, max_tags: int = 8, preserve_long: bool = False) -> list[str]:
+    """Normalize social hashtags to lowercase alphanumeric, dropping concatenated junk (>22 chars).
+
+    Synthesized fallback tags from `label` are strictly 3..20 chars (1-2 word roots with filler
+    words removed). Caller-provided `tags` are kept at 3..22 chars (dropping >22 chars unless
+    `preserve_long=True`).
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    dropped_phrases: list[str] = []
+    input_max_len = 40 if preserve_long else 22
+
+    raw_list = list(tags) if isinstance(tags, (list, tuple, set)) else ([] if tags is None else [tags])
+    for raw in raw_list:
+        if not isinstance(raw, str):
+            continue
+        stripped = raw.strip().lstrip("#").strip()
+        if not stripped:
+            continue
+        norm = re.sub(r"[^a-z0-9]", "", stripped.lower())
+        if not norm or not any(ch.isalpha() for ch in norm):
+            continue
+        if len(norm) < 3 or len(norm) > input_max_len:
+            if len(norm) > input_max_len and re.search(r"[^a-z0-9]", stripped.lower()):
+                dropped_phrases.append(stripped)
+            continue
+        if norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+            if len(out) >= max_tags:
+                return out
+
+    # Synthesize fallback/supplemental crisp hashtags (3..20 chars) from label
+    if len(out) < 4:
+        phrase_parts = [p for p in ([label] + dropped_phrases) if isinstance(p, str) and p.strip()]
+        combined_label = " ".join(phrase_parts)
+        for cand in _synthesize_hashtags_from_label(combined_label, max_tags=max_tags, max_len=20):
+            if cand not in seen:
+                seen.add(cand)
+                out.append(cand)
+                if len(out) >= max_tags:
+                    break
+
+    return out[:max_tags]
 
 
 def repo_name(text):
@@ -161,20 +345,22 @@ def make_profile(name, line, readme, extra=""):
     from . import llm
     if not (line or "").strip() and len(readme.strip()) < 80:
         raise ValueError("This project has no description and no README. There is nothing real to make search words from.")
-    d = llm.parse_json(llm.chat("profile", PROFILE_PROMPT.format(name=name, line=line or "(none)", extra=extra, readme=readme or "(none)"), max_tokens=700))
+    if readme.strip():
+        prompt = PROFILE_PROMPT.format(name=name, line=line or "(none)", extra=extra, readme=readme)
+    else:
+        prompt = NICHE_PROFILE_PROMPT.format(name=name, line=line or "(none)", extra=extra)
+    d = llm.parse_json(llm.chat("profile", prompt, max_tokens=700))
     if not isinstance(d, dict):
         raise ValueError("The model gave no profile. Try again.")
-    tags = []
-    for t in d.get("hashtags") or []:
-        t = re.sub(r"[^a-z0-9]", "", str(t).lower())
-        if 3 <= len(t) <= 40 and t not in tags:
-            tags.append(t)
-    clean = lambda xs, n: [re.sub(r"\s+", " ", str(x)).strip()[:80] for x in (xs or []) if str(x).strip()][:n]
+    label_hint = " ".join(p for p in (str(name or "").strip(), str(line or "").strip()) if p)
+    raw_tags = d.get("hashtags") if isinstance(d.get("hashtags"), list) else []
+    tags = clean_social_hashtags(raw_tags, label=label_hint, max_tags=8)
+    clean = lambda xs, n: [re.sub(r"\s+", " ", str(x)).strip()[:80] for x in (xs if isinstance(xs, list) else []) if str(x).strip()][:n]
     if len(tags) < 2:
         raise ValueError("The model gave no usable hashtags. Try again.")
     return {"label": name[:40], "audience": str(d.get("audience") or "")[:240], "what": str(d.get("what") or line or "")[:400],
-            "youtube_hashtags": tags[:8], "youtube_queries": clean(d.get("search_queries"), 5), "tiktok_accounts": [],
-            "news_queries": clean(d.get("news_queries"), 3), "generated": True, "imported_at": now()}
+            "youtube_hashtags": tags[:8], "social_hashtags": tags[:8], "youtube_queries": clean(d.get("search_queries"), 5),
+            "tiktok_accounts": [], "news_queries": clean(d.get("news_queries"), 3), "generated": True, "imported_at": now()}
 
 
 def import_repo(text):

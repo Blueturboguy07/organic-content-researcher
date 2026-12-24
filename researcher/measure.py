@@ -1,9 +1,15 @@
 """Stage 3. Performance from fetched numbers only. No LLM."""
-import json, math, re, statistics
+import json, math, os, re, statistics
+from . import archetypes, db as D, recency
+from .evidence import is_at_least
+from .providers import apify
 from .util import h, now
 
-MAX_AGE_DAYS = 60
-HALF_LIFE_DAYS = 21
+MAX_AGE_DAYS = recency.HARD_MAX_AGE_DAYS
+HALF_LIFE_DAYS = 7
+MIN_IG_BASELINE_VIDEOS = 5
+MIN_ARCHETYPE_BASELINE_VIDEOS = 3
+MIN_ARCHETYPE_BASELINE_MEDIAN = 50
 WEIGHTS = {"outlier": 0.4, "pace": 0.3, "velocity": 0.2, "engagement": 0.1}
 STOP = set("""the a an and or but of to in on for with at by from as is are was were be been it its this that these those
 after before over under into about amid says say said new will has have had not you your his her their our they he she
@@ -17,10 +23,325 @@ def _pct(values):
     return lambda v: (sum(1 for x in s if x <= v) / n) if n else 0.0
 
 
-def videos(db, run_id):
+def _norm_author(author) -> str:
+    return (author or "").strip().lstrip("@").lower() if isinstance(author, str) else ""
+
+
+def _parse_followers(val) -> int | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        iv = int(val)
+        return iv if iv > 0 else None
+    if isinstance(val, str):
+        s = val.strip().replace(",", "")
+        if s.isdigit():
+            iv = int(s)
+            return iv if iv > 0 else None
+    return None
+
+
+def _creator_size_tier(followers: int | None) -> str:
+    if followers is None or followers <= 0:
+        return "unknown"
+    if followers < 10_000:
+        return "nano"
+    if followers < 100_000:
+        return "micro"
+    if followers < 500_000:
+        return "mid"
+    return "macro"
+
+
+def _detect_item_archetype(row, desc_dict: dict | None = None) -> str:
+    desc = desc_dict if isinstance(desc_dict, dict) else {}
+    ex_raw = row["extra"] if "extra" in row.keys() else "{}"
+    try:
+        ex = json.loads(ex_raw or "{}")
+    except Exception:
+        ex = {}
+    if not isinstance(ex, dict):
+        ex = {}
+    visual = (
+        desc.get("format_visual")
+        or desc.get("format_label")
+        or ex.get("format_visual")
+        or ex.get("visual")
+        or None
+    )
+    if isinstance(visual, str):
+        visual = visual.strip() or None
+    else:
+        visual = None
+    title = str(row["title"] or "") if "title" in row.keys() else ""
+    text = str(row["text"] or "") if "text" in row.keys() else ""
+    what_happens = str(desc.get("what_happens") or "")
+    combined_text = " ".join(p for p in (title, text, what_happens) if p).strip()
+    duration_s = row["duration"] if "duration" in row.keys() else None
+
+    cls_fn = getattr(archetypes, "classify_archetype", None)
+    if callable(cls_fn):
+        item_dict = {
+            "id": row["id"],
+            "platform": row["platform"],
+            "title": title,
+            "text": text,
+            "duration": duration_s,
+            "visual": visual,
+            "format_visual": visual,
+            "extra": ex,
+        }
+        res = cls_fn(item_dict)
+        if isinstance(res, dict) and res.get("archetype"):
+            return str(res["archetype"])
+        if isinstance(res, str) and res.strip():
+            return res.strip()
+
+    res = archetypes.classify_item_archetype(visual, combined_text, duration_s)
+    return str(res.get("archetype") or "talking_head")
+
+
+def _stored_archetype_views(db, run_id) -> tuple[dict[str, str], dict[tuple[str, str, str], list[tuple[str, float]]]]:
+    """Classify stored videos up to run_id and bucket dated/viewed counts by (platform, author, archetype)."""
+    desc_by_id: dict[str, dict] = {}
+    try:
+        for drow in db.execute("SELECT item_id, data FROM descriptions").fetchall():
+            try:
+                parsed = json.loads(drow["data"] or "{}")
+                if isinstance(parsed, dict):
+                    desc_by_id[drow["item_id"]] = parsed
+            except Exception:
+                continue
+    except Exception:
+        desc_by_id = {}
+
+    q = """
+        SELECT i.id, i.platform, i.author, i.title, i.text, i.published_at, i.duration, i.extra,
+               COALESCE(
+                   (SELECT s1.views FROM snapshots s1
+                    WHERE s1.item_id = i.id AND s1.run_id = ? AND s1.views IS NOT NULL),
+                   (SELECT s2.views FROM snapshots s2
+                    WHERE s2.item_id = i.id AND (s2.run_id IS NULL OR s2.run_id <= ?) AND s2.views IS NOT NULL
+                    ORDER BY s2.fetched_at DESC, s2.run_id DESC LIMIT 1)
+               ) AS eff_views
+        FROM items i
+        WHERE i.kind = 'video'
+    """
+    arch_by_id: dict[str, str] = {}
+    buckets: dict[tuple[str, str, str], list[tuple[str, float]]] = {}
+    for row in db.execute(q, (run_id, run_id)).fetchall():
+        arch = _detect_item_archetype(row, desc_by_id.get(row["id"]))
+        arch_by_id[row["id"]] = arch
+        akey = _norm_author(row["author"])
+        v = row["eff_views"]
+        if (
+            akey
+            and row["published_at"] is not None
+            and v is not None
+            and not isinstance(v, bool)
+            and isinstance(v, (int, float))
+        ):
+            buckets.setdefault((row["platform"], akey + _basis(v, row["extra"]), arch), []).append((row["id"], float(v)))
+    return arch_by_id, buckets
+
+
+BREAKOUT_MIN_VIEWS = 50_000
+BREAKOUT_STRONG_VIEWS = 100_000
+BREAKOUT_MIN_VTF = 2.0
+
+
+def _breakout_metrics(
+    views: float | None,
+    followers: int | None,
+    outlier: float | None,
+    archetype_outlier: float | None,
+) -> dict:
+    """Compute small-creator follower breakout and bounded 0..10 breakout_score.
+
+    A genuine breakout requires an absolute baseline view floor (>= 50,000 views,
+    with stronger weight at >= 100,000 views) first, then linked to a real small/micro
+    creator follower account (nano <10k or micro <100k followers, views/followers >= 2.0x).
+    """
+    tier = _creator_size_tier(followers)
+    vtf = (
+        round(views / followers, 4)
+        if (views is not None and followers is not None and followers >= 100)
+        else None
+    )
+    has_view_floor = views is not None and views >= BREAKOUT_MIN_VIEWS
+    has_follower_link = (
+        followers is not None
+        and followers >= 100
+        and tier in ("nano", "micro")
+        and vtf is not None
+        and vtf >= BREAKOUT_MIN_VTF
+    )
+    small_breakout = bool(has_view_floor and has_follower_link)
+
+    if views is None or views <= 0:
+        bscore = 0.0
+    elif views < BREAKOUT_MIN_VIEWS:
+        # Sub-50k videos are not viral breakouts regardless of ratio: cap score smoothly <= 1.0
+        ratio_cap = min(1.0, views / float(BREAKOUT_MIN_VIEWS))
+        bscore = round(min(1.0, max(0.0, ratio_cap * 1.0)), 4)
+    else:
+        best_out = max(
+            (x for x in (outlier, archetype_outlier) if x is not None and x > 0),
+            default=1.0,
+        )
+        median_lift = math.log2(max(best_out, 1.0))
+        follower_lift = math.log2(max(vtf, 1.0)) if (vtf is not None and vtf > 0) else 0.0
+        volume_bonus = 0.6 if views >= BREAKOUT_STRONG_VIEWS else 0.25
+        tier_bonus = {
+            "nano": 1.25,
+            "micro": 0.75,
+            "mid": 0.0,
+            "macro": -2.0,
+            "unknown": -0.5,
+        }[tier]
+        if tier == "macro" and (vtf is None or vtf < 1.0) and best_out < 1.5:
+            bscore = 0.0
+        else:
+            bscore = round(
+                min(10.0, max(0.0, median_lift + follower_lift + volume_bonus + tier_bonus)),
+                4,
+            )
+    return {
+        "author_followers": followers,
+        "views_to_followers": vtf,
+        "creator_size_tier": tier,
+        "small_creator_breakout": small_breakout,
+        "breakout_score": bscore,
+    }
+
+
+def _stored_ig_views_by_author(db, run_id) -> dict[str, list[float]]:
+    """Collect stored Instagram video view counts per normalized author up to run_id."""
+    q = """
+        SELECT i.id, i.author, i.extra,
+               COALESCE(
+                   (SELECT s1.views FROM snapshots s1
+                    WHERE s1.item_id = i.id AND s1.run_id = ? AND s1.views IS NOT NULL),
+                   (SELECT s2.views FROM snapshots s2
+                    WHERE s2.item_id = i.id AND (s2.run_id IS NULL OR s2.run_id <= ?) AND s2.views IS NOT NULL
+                    ORDER BY s2.fetched_at DESC, s2.run_id DESC LIMIT 1)
+               ) AS eff_views
+        FROM items i
+        WHERE i.kind = 'video' AND i.platform = 'instagram'
+    """
+    by_author: dict[str, list[float]] = {}
+    for row in db.execute(q, (run_id, run_id)).fetchall():
+        akey = _norm_author(row["author"])
+        v = row["eff_views"]
+        if akey and v is not None and not isinstance(v, bool) and isinstance(v, (int, float)):
+            by_author.setdefault(akey + _basis(v, row["extra"]), []).append(v)
+    return by_author
+
+
+def _basis(views, extra) -> str:
+    """Free Instagram counts are lower than paid ones, so the two are never compared with each other (IG5)."""
+    if '"free_views"' not in (extra or ""):
+        return ""
+    return " (free)" if is_at_least(views, json.loads(extra)) else ""
+
+
+def _coerce_reel_for_upsert(reel: dict, fallback_author: str) -> dict | None:
+    if not isinstance(reel, dict):
+        return None
+    iid = reel.get("id")
+    url = reel.get("url")
+    if not iid and reel.get("shortCode"):
+        iid = f"ig:{reel['shortCode']}"
+    if not url and iid and str(iid).startswith("ig:"):
+        url = f"https://www.instagram.com/reel/{str(iid)[3:]}/"
+    if not iid or not url:
+        return None
+    metrics = dict(reel.get("metrics") or {})
+    for mk in ("views", "likes", "comments", "shares", "saves"):
+        if metrics.get(mk) is None and reel.get(mk) is not None:
+            metrics[mk] = reel.get(mk)
+    extra = dict(reel.get("extra") or {})
+    if reel.get("thumbnail_url") and not extra.get("thumb"):
+        extra["thumb"] = reel["thumbnail_url"]
+    if reel.get("video_url") and not extra.get("video_url"):
+        extra["video_url"] = reel["video_url"]
+        extra["videoUrl"] = reel["video_url"]
+    if reel.get("transcript") is not None and "transcript" not in extra:
+        extra["transcript"] = reel["transcript"]
+    return {
+        "id": str(iid),
+        "kind": reel.get("kind") or "video",
+        "platform": "instagram",
+        "url": str(url),
+        "title": reel.get("title") or (reel.get("text") or "")[:120],
+        "text": reel.get("text") if reel.get("text") is not None else (reel.get("title") or ""),
+        "author": (reel.get("author") or fallback_author or "").strip().lstrip("@"),
+        "published_at": reel.get("published_at"),
+        "duration": reel.get("duration") if reel.get("duration") is not None else reel.get("duration_s"),
+        "fetched_at": reel.get("fetched_at"),
+        "enriched_at": reel.get("enriched_at"),
+        "extra": extra,
+        "niches": list(reel.get("niches") or []),
+        "metrics": metrics,
+    }
+
+
+def _ig_channel_baseline(views, author_views: list[float]):
+    """Compute exact (outlier, baseline_median, baseline_n, outlier_basis) when >= 5 reels exist."""
+    if len(author_views) < MIN_IG_BASELINE_VIDEOS:
+        return None, None, 0, None
+    med = statistics.median(author_views)
+    bn = len(author_views)
+    outlier = views / max(med, 100)
+    if med < 100:
+        basis = f"views / 100, because the median of the account's last {bn} Reels is only {int(med)}"
+    else:
+        basis = f"views / median views of the account's last {bn} Reels ({int(med)})"
+    return outlier, med, bn, basis
+
+
+def videos(db, run_id, *, fetch_ig_baselines: bool = False, ig_baseline_limit: int = 0):
     t = now()
     rows = db.execute("""SELECT i.*, s.views, s.likes, s.comments, s.shares, s.saves, s.fetched_at FROM items i
                          JOIN snapshots s ON s.item_id=i.id AND s.run_id=? WHERE i.kind='video'""", (run_id,)).fetchall()
+
+    ig_views = _stored_ig_views_by_author(db, run_id)
+    want_ig_fetch = bool(
+        fetch_ig_baselines
+        or (isinstance(ig_baseline_limit, int) and not isinstance(ig_baseline_limit, bool) and ig_baseline_limit > 0)
+        or os.environ.get("RESEARCHER_IG_BASELINES") == "1"
+    )
+    if want_ig_fetch:
+        eff_limit = ig_baseline_limit if (isinstance(ig_baseline_limit, int) and ig_baseline_limit > 0) else 18
+        missing_authors: dict[str, str] = {}
+        for r in rows:
+            if r["platform"] == "instagram":
+                akey = _norm_author(r["author"])
+                if akey and len(ig_views.get(akey, [])) < MIN_IG_BASELINE_VIDEOS and akey not in missing_authors:
+                    missing_authors[akey] = r["author"]
+        if missing_authors:
+            any_upserted = False
+            for akey, raw_handle in missing_authors.items():
+                try:
+                    fetched = apify.instagram_creator_reels(raw_handle, limit=eff_limit, conn=db, run_id=run_id)
+                except Exception:
+                    continue
+                for reel in fetched or []:
+                    coerced = _coerce_reel_for_upsert(reel, raw_handle)
+                    if coerced is not None:
+                        D.upsert_item(db, run_id, coerced)
+                        any_upserted = True
+            if any_upserted:
+                db.commit()
+                ig_views = _stored_ig_views_by_author(db, run_id)
+                rows = db.execute(
+                    """SELECT i.*, s.views, s.likes, s.comments, s.shares, s.saves, s.fetched_at FROM items i
+                       JOIN snapshots s ON s.item_id=i.id AND s.run_id=? WHERE i.kind='video'""",
+                    (run_id,),
+                ).fetchall()
+
+    arch_by_id, arch_buckets = _stored_archetype_views(db, run_id)
+
     medians = {}
     for r in rows:
         if r["platform"] == "tiktok" and r["views"] is not None:
@@ -41,12 +362,46 @@ def videos(db, run_id):
             if len(others) >= 3:
                 med = statistics.median(others)
                 parts["outlier"] = v / max(med, 100)
-                parts["outlier_basis"] = f"views / median views of {len(others)} other videos of the account ({int(med)})"
+                parts["baseline_n"] = len(others)
+                parts["baseline_median"] = med
+                if med < 100:
+                    parts["outlier_basis"] = f"views / 100, because the median of {len(others)} other videos of the account is only {int(med)}"
+                else:
+                    parts["outlier_basis"] = f"views / median views of {len(others)} other videos of the account ({int(med)})"
+        elif r["platform"] == "instagram":
+            akey = _norm_author(r["author"])
+            author_vals = ig_views.get(akey + _basis(v, r["extra"]), []) if akey else []
+            outlier, med, bn, basis = _ig_channel_baseline(v, author_vals)
+            if outlier is not None:
+                parts["outlier"] = outlier
+                parts["baseline_n"] = bn
+                parts["baseline_median"] = med
+                parts["outlier_basis"] = basis
+            else:
+                ex = json.loads(r["extra"] or "{}")
+                if ex.get("channel_median") is not None and (ex.get("channel_count") or 0) >= MIN_IG_BASELINE_VIDEOS:
+                    med = ex["channel_median"]
+                    bn = int(ex["channel_count"])
+                    parts["outlier"] = v / max(med, 100)
+                    parts["baseline_n"] = bn
+                    parts["baseline_median"] = med
+                    if med < 100:
+                        parts["outlier_basis"] = f"views / 100, because the median of the account's last {bn} Reels is only {int(med)}"
+                    else:
+                        parts["outlier_basis"] = f"views / median views of the account's last {bn} Reels ({int(med)})"
         elif r["platform"] == "youtube":
             ex = json.loads(r["extra"] or "{}")
             if ex.get("channel_median") is not None and (ex.get("channel_count") or 0) >= 4:
-                parts["outlier"] = v / max(ex["channel_median"], 100)
-                parts["outlier_basis"] = f"views / median views of the channel's last {ex['channel_count']} Shorts ({int(ex['channel_median'])})"
+                med = ex["channel_median"]
+                parts["outlier"] = v / max(med, 100)
+                parts["baseline_n"] = int(ex["channel_count"])
+                parts["baseline_median"] = med
+                if med < 100:
+                    suf = " (rounded)" if ex.get("channel_median_rounded") else ""
+                    parts["outlier_basis"] = f"views / 100, because the median of the channel's last {ex['channel_count']} Shorts is only {int(med)}{suf}"
+                else:
+                    med_txt = f"{int(med)}, rounded" if ex.get("channel_median_rounded") else str(int(med))
+                    parts["outlier_basis"] = f"views / median views of the channel's last {ex['channel_count']} Shorts ({med_txt})"
         parts["pace"] = v / age
         eng = sum(x or 0 for x in (r["likes"], r["comments"], r["shares"], r["saves"]))
         if v > 0 and r["likes"] is not None:
@@ -57,6 +412,27 @@ def videos(db, run_id):
             hours = (r["fetched_at"] - prev["fetched_at"]) / 3600
             parts["velocity"] = (v - prev["views"]) / hours
             parts["velocity_hours"] = round(hours, 2)
+
+        detected_arch = arch_by_id.get(r["id"]) or _detect_item_archetype(r)
+        parts["detected_archetype"] = detected_arch
+        akey = _norm_author(r["author"])
+        arch_entries = arch_buckets.get((r["platform"], akey + _basis(v, r["extra"]), detected_arch), []) if akey else []
+        arch_others = [bv for bid, bv in arch_entries if bid != r["id"]]
+        arch_baseline_n = None
+        arch_baseline_median = None
+        arch_outlier = None
+        if len(arch_others) >= MIN_ARCHETYPE_BASELINE_VIDEOS:
+            arch_med = statistics.median(arch_others)
+            if arch_med >= MIN_ARCHETYPE_BASELINE_MEDIAN:
+                arch_baseline_n = len(arch_others)
+                arch_baseline_median = arch_med
+                arch_outlier = round(v / arch_med, 4)
+        parts["archetype_baseline_n"] = arch_baseline_n
+        parts["archetype_baseline_median"] = arch_baseline_median
+        parts["archetype_outlier"] = arch_outlier
+
+        followers = _parse_followers(r["author_followers"] if "author_followers" in r.keys() else None)
+        parts.update(_breakout_metrics(v, followers, parts.get("outlier"), arch_outlier))
         raw[r["id"]] = (r["platform"], parts)
 
     db.execute("DELETE FROM scores WHERE run_id=?", (run_id,))
