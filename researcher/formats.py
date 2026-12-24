@@ -1145,9 +1145,10 @@ def discover_formats(
         fp = fingerprint_of(raw_item)
         read = isinstance(raw_item.get("structure"), dict)
         in_fair = str(raw_item.get("id") or "") in fair
+        unknown = evidence.hit_unknown(raw_item, eff_min_views)
         if in_fair:
             platform = str(raw_item.get("platform") or "").lower()
-            checked = fp["excluded"] or (read if by_library else fp["vlm_verified"] or fp["verified"])
+            checked = not unknown and (fp["excluded"] or (read if by_library else fp["vlm_verified"] or fp["verified"]))
             fair_seen.setdefault(platform, []).append(bool(checked))
             if checked and not fp["excluded"]:
                 who = _norm_creator_key(_display_creator(raw_item.get("author") or raw_item.get("creator") or raw_item.get("channel")), str(raw_item["id"]))
@@ -1157,6 +1158,9 @@ def discover_formats(
             continue
         if by_library and not read:
             stats["not_read"] += 1
+            continue
+        if unknown:
+            stats["hit_unknown"] = stats.get("hit_unknown", 0) + 1
             continue
         if not fp["verified"] or (not allow_text_inferred and not fp["vlm_verified"]):
             stats["rejected_unverified"] += 1
@@ -1490,6 +1494,7 @@ def load_items_from_db(db) -> list[dict]:
             "engagement": parts.get("engagement"),
             "author_followers": followers,
             "views_to_followers": vtf,
+            **({"at_least": True} if evidence.is_at_least(views, extra) else {}),
         }
 
         items.append({

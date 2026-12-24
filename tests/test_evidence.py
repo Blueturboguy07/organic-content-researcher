@@ -239,27 +239,54 @@ class FairSample(unittest.TestCase):
                 self.assertIn(part, text)
             self.assertEqual("She salts the water" in text, what)
 
-    @PURE
-    @given(items=loose_pools, floor=st.sampled_from((1_000, 50_000)), skip=st.sets(st.integers(0, 44), max_size=12), seed=st.integers(0, 9999))
-    def test_FR3_reading_order(self, items, floor, skip, seed):
-        done = {it["id"] for i, it in enumerate(items) if i in skip}
-        sample = spec_sample(items)  # of all videos: a video that was read keeps its place
-        by = {it["id"]: it for it in items}
-        got = [it["id"] for it in format_reader.queue(items, NOW, max_age_days=21, min_views=floor, done=done)]
-        self.assertEqual(sorted(got), sorted(i for i, it in by.items() if measured(it) and i not in done and (i in sample or it["views"] >= floor)))
-        fair = [i for i in got if i in sample]
-        self.assertEqual(got[:len(fair)], fair)
-        for part in (fair, got[len(fair):]):  # Instagram and TikTok before YouTube, as the contract says
-            late = [by[i]["platform"] == "youtube" for i in part]
-            self.assertEqual(late, sorted(late))
-        for p in PLATFORMS:
-            mine = [i for i in fair if by[i]["platform"] == p]
-            self.assertEqual(mine, sorted(mine, key=sha))
-        rnd = random.Random(seed)
-        other = [dict(it, views=rnd.choice((3, 60_000, 9_000_000)) if measured(it) else it["views"]) for it in items]
-        rnd.shuffle(other)
-        again = [it["id"] for it in format_reader.queue(other, NOW, max_age_days=21, min_views=floor, done=done)]
-        self.assertEqual(again[:len(fair)], fair)
+    def test_FR3_reading_order(self):
+        seen = Counter()
+        order = {"instagram": 0, "tiktok": 1, "youtube": 2}  # every other platform comes after these
+
+        @PURE
+        @given(items=loose_pools, floor=st.sampled_from((1_000, 50_000)), skip=st.sets(st.integers(0, 44), max_size=12),
+               seed=st.integers(0, 9999))
+        def reading_order(items, floor, skip, seed):
+            rnd = random.Random(seed)
+            moved = rnd.choice((0.0, 0.3))  # in some pools a part of the videos is on a fourth and fifth platform
+            items = [dict(it, platform=rnd.choice(("facebook", "x"))) if rnd.random() < moved else it for it in items]
+            done = {it["id"] for i, it in enumerate(items) if i in skip}
+            for p in rnd.sample(PLATFORMS, rnd.choice((0, 1, 2, 3))):  # creators with more videos than F takes
+                items += [film(f"{p}:busy{j}_{rnd.random()}", "busy", rnd.uniform(0, 20), rnd.choice((900, 60_000, 90_000)),
+                               None, platform=p) for j in range(rnd.randint(6, 11))]
+            sample = spec_sample(items)  # of all videos: a video that was read keeps its place
+            by = {it["id"]: it for it in items}
+            got = [it["id"] for it in format_reader.queue(items, NOW, max_age_days=21, min_views=floor, done=done)]
+            self.assertEqual(sorted(got), sorted(i for i, it in by.items() if measured(it) and i not in done and (i in sample or it["views"] >= floor)))
+            fair = [i for i in got if i in sample]
+            place = lambda i: (order.get(by[i]["platform"], 3), i not in sample)  # noqa: E731
+            self.assertEqual([place(i) for i in got], sorted(place(i) for i in got))
+            for p in {by[i]["platform"] for i in fair}:  # inside F of one platform only sha256(id) decides
+                mine = [i for i in fair if by[i]["platform"] == p]
+                self.assertEqual(mine, sorted(mine, key=sha))
+            other = [dict(it, views=rnd.choice((3, 60_000, 9_000_000)) if measured(it) else it["views"]) for it in items]
+            rnd.shuffle(other)
+            again = [it["id"] for it in format_reader.queue(other, NOW, max_age_days=21, min_views=floor, done=done)]
+            self.assertEqual([i for i in again if i in sample], fair)
+            self.assertEqual([place(i) for i in again], sorted(place(i) for i in again))
+
+            plats = [by[i]["platform"] for i in got]
+            for p in order:
+                seen[p] += p in plats
+            seen["another platform"] += any(p not in order for p in plats)
+            seen["all three in one queue"] += set(order) <= set(plats)
+            outside = [i for i in got if i not in sample]
+            seen["a hit outside F"] += bool(outside)
+            # where "all of F first over all platforms" and "F first inside one platform" differ
+            seen["an outside hit before F of a later platform"] += any(place(a)[0] < place(b)[0] for a in outside for b in fair)
+            seen["an outside hit after F of its platform"] += any(by[a]["platform"] == by[b]["platform"] for a in outside for b in fair)
+
+        reading_order()
+        for case, least in (("instagram", 60), ("tiktok", 60), ("youtube", 40), ("another platform", 20),
+                            ("all three in one queue", 30), ("a hit outside F", 20),
+                            ("an outside hit before F of a later platform", 10),
+                            ("an outside hit after F of its platform", 15)):
+            self.assertGreaterEqual(seen[case], least, (case, seen))
 
     def test_a_hit_outside_the_five_is_read_from_the_floor_on(self):
         five = sorted((f"tiktok:{i}" for i in range(5)), key=sha)

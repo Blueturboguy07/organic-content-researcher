@@ -55,6 +55,18 @@ _TITLE_ST = st.one_of(
 )
 
 
+# YouTube drops Shorts older than 14 days, so these dates count back from the run, not from a day in the calendar.
+_STARTED = int(time.time())
+
+
+def _days_ago(days):
+    return _STARTED - days * 86_400
+
+
+def _iso(ts):
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat()
+
+
 def _fresh_db(tmpdir, name="store.sqlite"):
     path = os.path.join(tmpdir, name)
     old = D.DB_PATH
@@ -316,8 +328,8 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
     def test_list_without_views_plus_page_rounded_counts_plus_good_feed(self):
         channel_url = "https://www.youtube.com/@dadfit"
         cid = "UCtestchan001"
-        ts_5 = int(datetime.datetime(2026, 12, 10, 12, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
-        ts_3 = int(datetime.datetime(2026, 12, 8, 9, 30, 0, tzinfo=datetime.timezone.utc).timestamp())
+        ts_5 = _days_ago(2)
+        ts_3 = _days_ago(4)
 
         # Flat playlist returns entries with NO view counts (missing key and None)
         playlist = {
@@ -343,14 +355,14 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
         feed_bytes = _feed_xml([
             {
                 "id": "vidCh000005",
-                "published": "2026-12-10T12:00:00+00:00",
+                "published": _iso(_days_ago(2)),
                 "views": 51_234,
                 "likes": 2_410,
                 "description": "Exact feed description 5",
             },
             {
                 "id": "vidCh000003",
-                "published": "2026-12-08T09:30:00+00:00",
+                "published": _iso(_days_ago(4)),
                 "views": 10_456,
                 "likes": 320,
                 "description": "Exact feed description 3",
@@ -426,7 +438,7 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
         }
         page_html = _shorts_page_html([(vid, f"Title {vid}, {wording} - play Short") for vid, wording, _ in specs]).encode("utf8")
 
-        base_ts = int(datetime.datetime(2026, 12, 12, 14, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+        base_ts = _days_ago(2)
         exact_meta = {
             "v1300000001": {"timestamp": base_ts - 100, "view_count": 82_345, "like_count": 4_120, "comment_count": 115},
             "v1200000001": {"timestamp": base_ts - 200, "view_count": 41_890, "like_count": 2_050, "comment_count": 64},
@@ -446,7 +458,7 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
                 "title": f"Title {vid}",
                 "description": f"Video page description for {vid}",
                 "timestamp": m["timestamp"],
-                "upload_date": "20261212",
+                "upload_date": _iso(m["timestamp"])[:10].replace("-", ""),
                 "view_count": m["view_count"],
                 "like_count": m["like_count"],
                 "comment_count": m["comment_count"],
@@ -482,7 +494,7 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
             self.assertEqual(f["comments"], exp["comment_count"])
 
     def test_feed_503_enforces_1000_floor_and_exact_2x_median_boundary(self):
-        ts = int(datetime.datetime(2026, 12, 11, 10, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+        ts = _days_ago(2)
 
         # Case A: low median = 200 (2 * median = 400). 500 and 999 are >= 400 but < 1000 -> only 1000 fetched.
         low_specs = [
@@ -580,7 +592,7 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
                 }
             }
         }
-        ts = int(datetime.datetime(2026, 12, 10, 12, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+        ts = _days_ago(2)
         db = _fresh_db(self._tmp, "yt_neither.sqlite")
         try:
             # Subtest 1: Good feed covers only 1 dated Short (plus 1 undated entry);
@@ -605,7 +617,7 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
                 ("vYtMiss0003", "Missing from feed C, 2K views - play Short"),
             ]).encode("utf8")
             feed1 = _feed_xml([
-                {"id": "vYtFeed0001", "published": "2026-12-10T12:00:00+00:00", "views": 51_234, "likes": 1_800, "description": "real desc"},
+                {"id": "vYtFeed0001", "published": _iso(_days_ago(2)), "views": 51_234, "likes": 1_800, "description": "real desc"},
                 {"id": "vYtNoPub001", "published": "", "views": 12_345, "likes": 400, "description": "no time"},
             ])
 
@@ -711,7 +723,7 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
     def test_ruling_24_feed_zero_likes_stored_as_none_and_nonzero_kept(self):
         channel_url = "https://www.youtube.com/@dadfitr24"
         cid = "UCtestchanr24"
-        ts = int(datetime.datetime(2026, 12, 12, 12, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+        ts = _days_ago(2)
 
         playlist = {
             "channel": "Dad Fit R24",
@@ -735,21 +747,21 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
         feed_bytes = _feed_xml([
             {
                 "id": "vR24Zero001",
-                "published": "2026-12-12T12:00:00+00:00",
+                "published": _iso(_days_ago(2)),
                 "views": 41_200,
                 "likes": 0,
                 "description": "Feed reports 0 likes",
             },
             {
                 "id": "vR24Five001",
-                "published": "2026-12-12T12:00:00+00:00",
+                "published": _iso(_days_ago(2)),
                 "views": 25_600,
                 "likes": 5,
                 "description": "Feed reports 5 likes",
             },
             {
                 "id": "vR24Miss001",
-                "published": "2026-12-12T12:00:00+00:00",
+                "published": _iso(_days_ago(2)),
                 "views": 15_300,
                 "likes": None,
                 "description": "Feed omits starRating",
@@ -822,7 +834,7 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
                 }
             }
         }
-        ts = int(datetime.datetime(2026, 12, 12, 10, 0, 0, tzinfo=datetime.timezone.utc).timestamp())
+        ts = _days_ago(2)
 
         # Build 1 seed channel, 60 hashtag channels, and 40 search channels
         channels_by_url = {}
@@ -847,7 +859,7 @@ class ChannelVideosAndYoutubeTests(_NoNetworkTestCase):
             feed_bytes = _feed_xml([
                 {
                     "id": vids[-1],
-                    "published": "2026-12-12T10:00:00+00:00",
+                    "published": _iso(_days_ago(2)),
                     "views": 26_000,
                     "likes": 600,
                     "description": f"Busy dad workout from {name}",

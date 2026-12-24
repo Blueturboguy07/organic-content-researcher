@@ -119,6 +119,16 @@ launched orders customers clients film camera hook hooks edit lighting transitio
 style bread sauce abs reps creator reels interview""".split())
 
 
+def stem(word: str) -> str:
+    """A word without its plural s: "apps" is "app". "news" is not "new"."""
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") and word != "news" else word
+
+
+def tokens(text) -> set[str]:
+    """The different whole words of a text. "app" is in "my apps", and not in "apply" or "appetizer"."""
+    return {stem(w) for w in re.findall(r"[^\W_]+", str(text or "").lower())}
+
+
 def _tag_words(tag: str) -> set[str]:
     """The topic words of one hashtag. "#paint" holds "pain", but only the longer word is meant."""
     if len(tag) < MIN_PART:

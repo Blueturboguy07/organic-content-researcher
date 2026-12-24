@@ -50,13 +50,13 @@ def measure_url(url: str, timeout: int = 90) -> dict:
         return measure_file(os.path.join(tmp, files[0]))
 
 
-def pick(items, now_ts, *, max_age_days=recency.DEFAULT_MAX_AGE_DAYS, min_views=50_000, limit=60) -> list[dict]:
-    """The recent hits without a measurement, most views first, at most 2 for each creator."""
+def pick(items, now_ts, *, max_age_days=recency.DEFAULT_MAX_AGE_DAYS, min_views=50_000, limit=60, platform=None) -> list[dict]:
+    """The recent hits without a measurement, most views first, at most 2 for each creator. `platform`: only this one."""
     per: dict[str, int] = {}
     out = []
     for it in sorted(items, key=lambda i: -(i.get("views") or 0)):
         who = str(it.get("author") or "").lower()
-        if (it.get("views") or 0) < min_views or it.get("edit_signals") or per.get(who, 0) >= 2:
+        if platform not in (None, it.get("platform")) or (it.get("views") or 0) < min_views or it.get("edit_signals") or per.get(who, 0) >= 2:
             continue
         if not recency.is_recent(it.get("published_at"), now_ts, max_age_days):
             continue
@@ -104,6 +104,7 @@ def cli(argv) -> int:
     p = argparse.ArgumentParser(prog="python3 -m researcher edit-probe", description=__doc__.split("\n")[0])
     p.add_argument("--limit", type=int, default=40, help="Clips to measure (default 40)")
     p.add_argument("--days", type=float, default=recency.DEFAULT_MAX_AGE_DAYS)
+    p.add_argument("--platform", choices=("instagram", "tiktok", "youtube"), help="Only this platform. Default: all")
     p.add_argument("--targets", help="JSON list of {id, url} to measure instead of the store's recent hits")
     p.add_argument("--out", help="Write the measurements to this JSON file and leave the store alone")
     p.add_argument("--load", help="Load a file made with --out into the store")
@@ -127,7 +128,7 @@ def cli(argv) -> int:
         from . import formats
         db = D.connect()
         try:
-            targets = pick(formats.load_items_from_db(db), now(), max_age_days=ns.days, limit=ns.limit)
+            targets = pick(formats.load_items_from_db(db), now(), max_age_days=ns.days, limit=ns.limit, platform=ns.platform)
         finally:
             db.close()
     signals, fails = measure_many(targets)

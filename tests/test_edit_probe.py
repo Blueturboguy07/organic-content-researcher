@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import unittest
+from collections import Counter
 from unittest import mock
 
 if _safe_env.ROOT not in sys.path:
@@ -73,6 +74,76 @@ class ClipUrl(unittest.TestCase):
         self.assertEqual(signals, {k: dict(SIGNALS, title=v) for k, v in links.items()})
         self.assertEqual(len(failures), 1)
         self.assertIn("ig:gone", failures[0])
+
+
+NOW = 1797940800
+DAY = 86400
+PLATFORMS = ("instagram", "tiktok", "youtube")
+
+
+def hit(iid, platform, author, views, age=2.0, measured=False):
+    return {"id": iid, "platform": platform, "url": f"https://www.{platform}.com/v/{iid}", "author": author, "title": "My week",
+            "text": "", "visual": "talking head", "views": views, "author_followers": 8_000, "duration": 30.0, "extra": {},
+            "published_at": None if age is None else NOW - round(age * DAY), "numbers": {"views": views},
+            "desc": {"visual": "talking head", "is_original_creator": True, "_frames": 6},
+            "edit_signals": dict(SIGNALS) if measured else None}
+
+
+def due(items, platform, days, floor, limit):
+    """"The recent hits without a measurement, most views first, at most 2 for each creator. `platform`: only this one." """
+    out, taken = [], {}
+    for it in sorted(items, key=lambda x: -(x["views"] or 0)):
+        recent = it["published_at"] is not None and NOW - it["published_at"] <= days * DAY
+        if it["edit_signals"] is None and recent and (it["views"] or 0) >= floor and platform in (None, it["platform"]):
+            who = it["platform"], it["author"]
+            if taken.get(who, 0) < 2:
+                taken[who] = taken.get(who, 0) + 1
+                out.append(it["id"])
+    return out[:limit]
+
+
+@st.composite
+def mixed(draw):
+    rows = draw(st.lists(st.tuples(st.sampled_from(PLATFORMS), st.sampled_from(("ana", "ben", "cy")),
+                                   st.one_of(st.integers(50, 5_000), st.sampled_from((49, 50, None))),
+                                   st.sampled_from((0, 1, 2, 7, 13.9, 14, 14.1, 20, 30, None)),
+                                   st.sampled_from((False, False, False, True))),
+                         max_size=30, unique_by=lambda r: r[2] if r[2] and r[2] > 50 else object()))
+    # the same handle on two platforms can be two people; the text of pick does not say, so each platform has its own
+    return [hit(f"c{i}", p, f"{p}-{who}", None if v is None else v * 1000, age, seen) for i, (p, who, v, age, seen) in enumerate(rows)]
+
+
+class Pick(unittest.TestCase):
+    def test_pick_one_platform_or_every_platform(self):
+        met = Counter()
+
+        @settings(derandomize=True, deadline=None, max_examples=200)
+        @given(items=mixed(), days=st.sampled_from((3, 14, 21)), limit=st.integers(1, 8))
+        def check(items, days, limit):
+            for platform in (None, *PLATFORMS):
+                got = [x["id"] for x in edit_probe.pick(items, NOW, max_age_days=days, min_views=50_000, limit=limit, platform=platform)]
+                self.assertEqual(got, due(items, platform, days, 50_000, limit), (platform, days, limit))
+                everywhere = due(items, None, days, 50_000, limit)
+                by_id = {it["id"]: it for it in items}
+                met["limit counts the asked platform only"] += bool(platform) and got != [
+                    i for i in everywhere if by_id[i]["platform"] == platform]
+                met["limit reached"] += len(got) == limit
+                met["a third of one creator"] += len(due(items, platform, days, 50_000, 99)) < sum(
+                    due([it], platform, days, 50_000, 1) != [] for it in items)
+
+        check()
+        for name in ("limit counts the asked platform only", "limit reached", "a third of one creator"):
+            self.assertGreater(met[name], 0, f"{name} never happened: {met}")
+
+    def test_pick_a_mixed_list_for_each_platform(self):
+        items = [hit("t1", "tiktok", "tt-a", 900_000), hit("t2", "tiktok", "tt-b", 800_000), hit("t3", "tiktok", "tt-c", 700_000),
+                 hit("i1", "instagram", "ig-a", 300_000), hit("i2", "instagram", "ig-a", 200_000), hit("i3", "instagram", "ig-a", 100_000),
+                 hit("i4", "instagram", "ig-b", 60_000), hit("i5", "instagram", "ig-c", 500_000, measured=True),
+                 hit("i6", "instagram", "ig-d", 500_000, age=20), hit("y1", "youtube", "yt-a", 50_000)]
+        for platform, limit, want in (("instagram", 3, ["i1", "i2", "i4"]), ("tiktok", 2, ["t1", "t2"]), ("youtube", 3, ["y1"]),
+                                      (None, 5, ["t1", "t2", "t3", "i1", "i2"]), (None, 60, ["t1", "t2", "t3", "i1", "i2", "i4", "y1"])):
+            got = edit_probe.pick(items, NOW, limit=limit, platform=platform)
+            self.assertEqual([x["id"] for x in got], want, platform)
 
 
 @unittest.skipIf(yt_dlp is None, "the optional package yt-dlp is not installed")

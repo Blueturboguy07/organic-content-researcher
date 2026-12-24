@@ -74,14 +74,17 @@ Reply with one JSON array and nothing else, one object for each video, in order:
 "format": {{"name": "", "hook": "", "on_screen": "", "beats": [], "payoff": ""}}}}]"""
 
 
+PLATFORM_ORDER = {"instagram": 0, "tiktok": 1, "youtube": 2}
+
+
 def queue(items, now_ts, *, max_age_days=recency.DEFAULT_MAX_AGE_DAYS, min_views=50_000, done=()) -> list[dict]:
-    """What to read next: the fair sample in hash order, then the hits outside it. Instagram and TikTok come before YouTube,
-    because fewer of them are stored. Inside a platform the order never depends on views, so a stopped run is still fair."""
+    """What to read next: Instagram, then TikTok, then YouTube. Inside a platform the fair sample comes first, then the hits
+    outside it. The order there never depends on views, so a stopped run is still fair."""
     skip = set(done)
     fair = fair_sample(items, now_ts)
     out = [it for it in items if it.get("id") not in skip and is_measured(it, now_ts, max_age_days)
            and (it["id"] in fair or it["views"] >= min_views)]
-    return sorted(out, key=lambda i: (i["id"] not in fair, i.get("platform") == "youtube", read_order(i["id"])))
+    return sorted(out, key=lambda i: (PLATFORM_ORDER.get(i.get("platform"), 3), i["id"] not in fair, read_order(i["id"])))
 
 
 def frames(item: dict) -> list[bytes]:

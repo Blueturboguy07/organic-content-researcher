@@ -1,4 +1,4 @@
-"""MCP server tests, written from docs/INVARIANTS.md (MCP1 to MCP11) and docs/MCP.md only."""
+"""MCP server tests, written from docs/INVARIANTS.md (MCP1 to MCP12) and docs/MCP.md only."""
 from __future__ import annotations
 
 from tests import _safe_env
@@ -31,11 +31,19 @@ from hypothesis import strategies as st
 
 from researcher import db as D, formats as F, mcp_server as M, verticals as V
 from tests import _page as P
+from tests import test_talk_types as TT
 
 NOW, DAY = P.NOW, P.DAY
 PLATFORMS = ("instagram", "tiktok", "youtube")
 TOPICS = ("fitness", "food", "beauty", "money", "general")
 FOOTAGE = "talking_head_selfie"
+RESEARCH = ("what_to_film", "how_to_edit", "find_videos", "ideas_for_business")
+
+
+def everywhere(tool, args):
+    """The arguments with platform all, for the worlds that mix platforms. Without it a research tool answers for
+    Instagram only (MCP3). A platform that is already given stays."""
+    return {"platform": "all", **args} if tool in RESEARCH else dict(args)
 
 
 REAL_CONNECT = D.connect
@@ -78,6 +86,11 @@ class World:
         return M.Research(self.out, lambda: self.now)
 
     def call(self, tool, **args):
+        """A research tool asks for every platform unless the test names one (see `everywhere`)."""
+        return self.research().call(tool, everywhere(tool, args))
+
+    def ask(self, tool, **args):
+        """The call exactly as given, so that the platform the server picks itself is what is seen."""
         return self.research().call(tool, args)
 
     def files(self, formats=(), styles=(), refs=(), made=NOW, legacy=False):
@@ -143,6 +156,10 @@ def req(mid, method, params=None):
 
 def tool_req(mid, name, args=None):
     return req(mid, "tools/call", {"name": name, "arguments": args or {}})
+
+
+def all_req(mid, name, args=None):
+    return tool_req(mid, name, everywhere(name, args or {}))
 
 
 def vids(ages, prefix="tt:v", **kw):
@@ -458,7 +475,7 @@ class TestLimits(unittest.TestCase):
             self.assertEqual(len(ids), len(set(ids)), ids)
 
 
-WORDS = ["gym", "gymnast", "cook", "cooking", "desk", "deskjob", "plan", "planner", "zebra", "run", "running", "кофе"]
+WORDS = ["gym", "gymnast", "cook", "cooking", "desk", "deskjob", "plan", "planner", "plans", "zebra", "run", "running", "кофе"]
 PHRASE = st.lists(st.sampled_from(WORDS), max_size=3).map(" ".join)
 
 
@@ -474,8 +491,8 @@ def stored(draw):
 
 
 def hits_of(video, query_words):
-    words = " ".join(video.get(k, "") for k in ("title", "text", "author", "hook", "happens")).lower().split()
-    return sum(any(w.startswith(q) for w in words) for q in query_words)
+    words = words_of(" ".join(video.get(k, "") for k in ("title", "text", "author", "hook", "happens")))
+    return sum(any(matches(w, q) for w in words) for q in {one_form(q) for q in query_words})
 
 
 class TestFind(unittest.TestCase):
@@ -491,7 +508,7 @@ class TestFind(unittest.TestCase):
             if platform:
                 args["platform"] = platform
             out = w.call("find_videos", **args)
-            q = set(query)
+            q = {one_form(x) for x in query}  # MCP5: "plan" and "plans" are one word
             by_id = {v["id"]: v for v in videos}
             inside = [v for v in videos if (w.now - (NOW - v["age"] * DAY)) / DAY <= days and platform in (None, v["platform"])]
             passing = [v for v in inside if v["views"] >= min_views]
@@ -741,7 +758,7 @@ class TestStale(unittest.TestCase):
             w.now = NOW + round(hours * 3600)
             calls = [("what_to_film", {}), ("how_to_edit", {"footage": FOOTAGE}), ("find_videos", {}),
                      ("ideas_for_business", {"description": "budget money tips"}), ("research_status", {})]
-            replies = serve(w.research(), [tool_req(i, n, a) for i, (n, a) in enumerate(calls)])
+            replies = serve(w.research(), [all_req(i, n, a) for i, (n, a) in enumerate(calls)])
             self.assertEqual(len(replies), len(calls))
             for (tool, _), reply in zip(calls, replies):
                 result = reply["result"]
@@ -838,7 +855,7 @@ class TestProtocol(unittest.TestCase):
                      b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find_videos","arguments":{"query":"\\ud800 gym"}}}\n',
                      b'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find_videos","arguments":{"query":"\\u5bff\\u53f8 \\ud83d\\ude00"}}}\n',
                      b'{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}\n',
-                     tool_req(4, "what_to_film"), tool_req(5, "how_to_edit", {"footage": FOOTAGE}),
+                     all_req(4, "what_to_film"), all_req(5, "how_to_edit", {"footage": FOOTAGE}),
                      tool_req(6, "request_research", {"search_words": "ai demo"}),
                      tool_req(7, "research_status"), req(8, "ping")]
             env = _safe_env.subproc_env({"OCR_DB": w.db_path, "PYTHONPATH": _safe_env.ROOT})
@@ -866,7 +883,7 @@ class TestProtocol(unittest.TestCase):
                 if content is not None:
                     with open(os.path.join(w.out, "windows.json"), "wb") as fh:
                         fh.write(content)
-                lines = [tool_req(i, n, a) for i, (n, a) in enumerate(calls)] + [req(99, "ping")]
+                lines = [all_req(i, n, a) for i, (n, a) in enumerate(calls)] + [req(99, "ping")]
                 replies = serve(w.research(), lines)
                 self.assertEqual([r["id"] for r in replies], [0, 1, 2, 3, 4, 99], content)
 
@@ -876,7 +893,7 @@ class TestProtocol(unittest.TestCase):
             os.makedirs(os.path.dirname(w.db_path))
             with open(w.db_path, "wb") as fh:
                 fh.write(b"this is not a database " * 100)
-            replies = serve(w.research(), [tool_req(1, "find_videos"), tool_req(2, "research_status"), req(3, "ping")])
+            replies = serve(w.research(), [all_req(1, "find_videos"), tool_req(2, "research_status"), req(3, "ping")])
             self.assertEqual([r["id"] for r in replies], [1, 2, 3])
 
 
@@ -983,7 +1000,7 @@ class TestForgotten(unittest.TestCase):
         try:
             for (name, args), before in zip(calls, good):
                 with self.subTest(tool=name):
-                    result = serve(w.research(), [tool_req(1, name, args)])[0].get("result")
+                    result = serve(w.research(), [all_req(1, name, args)])[0].get("result")
                     self.assertTrue(result and not result.get("isError"), (name, result))
                     after = result["structuredContent"]
                     self.assertIsNone(after["answer_id"])
@@ -1215,14 +1232,19 @@ def words_of(text):
     return re.findall(r"[^\W_]+", text.lower())
 
 
+def one_form(word):
+    """MCP5: one last s of a word of 4 or more letters is cut, unless it ends in ss. "news" keeps its s."""
+    return word[:-1] if len(word) >= 4 and word[-1] == "s" and word[-2] != "s" and word != "news" else word
+
+
 def matches(word, part):
-    """MCP5: 1 or 2 characters must be the whole word, from 3 on it may start one."""
-    return word == part if len(part) <= 2 else word.startswith(part)
+    """MCP5: a whole word, the same after the plural s is cut."""
+    return one_form(word) == one_form(part)
 
 
 def model_hits(video, q):
     words = [w for k in FIELDS for w in words_of(video.get(k, ""))]
-    return sum(any(matches(w, part) for w in words) for part in q)
+    return sum(any(matches(w, part) for w in words) for part in {one_form(x) for x in q})
 
 
 def random_video(rng, i, pool):
@@ -1280,11 +1302,12 @@ class TestFindModel(unittest.TestCase):
                             ("topic filter drops a match", 25), ("inside a word only", 25), ("repeated query word", 40),
                             ("nothing shown, some below the floor", 8), ("more full matches than the limit", 20),
                             ("short word only starts a longer one", 20), ("a hit only punctuation separates", 30),
-                            ("partial matches over the limit", 10), ("left out below the floor with every word", 5)):
+                            ("partial matches over the limit", 10), ("left out below the floor with every word", 5),
+                            ("shown by the plural rule", 10)):
             self.assertGreaterEqual(seen[case], least, (case, seen))
 
     def one_query(self, w, rng, seen, videos, by_id, query):
-        q = sorted(set(query))
+        q = sorted({one_form(x) for x in query})
         days, sort = rng.choice([3, 7, 14, 14]), rng.choice(["views", "newest", "breakout"])
         min_views, limit = rng.choice([0, 50_000, 50_000, 80_000]), rng.choice([1, 1, 2, 8, 25, 25])
         platform, topic = rng.choice([None, None, "tiktok"]), rng.choice([None, None, None, "beauty", "fitness"])
@@ -1349,6 +1372,8 @@ class TestFindModel(unittest.TestCase):
         seen["left out below the floor with every word"] += any(
             v["out"] and filtered(v) and v["views"] < min_views and model_hits(v, q) == len(q) for v in videos)
         seen["repeated query word"] += len(query) > len(q)
+        seen["shown by the plural rule"] += any(
+            model_hits(v, [x]) and x not in [w for k in FIELDS for w in words_of(v[k])] for v in got for x in query)
         seen["nothing shown, some below the floor"] += not got and bool(below)
         seen["more full matches than the limit"] += len(full) > limit
 
@@ -1362,12 +1387,13 @@ class TestFindClauses(unittest.TestCase):
 
     def test_MCP5_each_of_the_five_places_is_searched(self):
         for place in FIELDS:
-            video = {"id": "s1", "title": "plain", place: "walrusine"}
-            self.assertEqual(ids_of(self.find([video], query="walrus")["videos"]), ["s1"], place)
+            video = {"id": "s1", "title": "plain", place: "Zebras"}
+            self.assertEqual(ids_of(self.find([video], query="zebra")["videos"]), ["s1"], place)
 
-    def test_MCP5_a_word_must_start_a_word_and_counts_once(self):
+    def test_MCP5_a_word_must_be_a_whole_word_and_counts_once(self):
         video = {"id": "s1", "title": "lanternfish zebra"}
         self.assertEqual(self.find([video], query="fish")["videos"], [], "fish starts no word")
+        self.assertEqual(self.find([video], query="lantern")["videos"], [], "lantern only starts a word")
         self.assertEqual(self.find([video], query="zebra walrus quartz")["videos"], [], "one of three words")
         self.assertEqual(self.find([video], query="zebra zebra walrus quartz pebble")["videos"], [], "one of four words")
         self.assertEqual(ids_of(self.find([video], query="walrus walrus walrus zebra")["videos"]), ["s1"], "one of two")
@@ -1380,14 +1406,26 @@ class TestFindClauses(unittest.TestCase):
         for i, title in enumerate(("plain-ai!", "AI_tools", "(ai)", "new,ai/now")):
             with self.subTest(title=title):
                 self.assertEqual(ids_of(self.find([{"id": f"s{i}", "title": title}], query="ai")["videos"]), [f"s{i}"])
-        for part, word in (("air", "airline"), ("rus", "russet"), ("zeb", "zebra")):
-            with self.subTest(part=part):
+        for part, word in (("air", "airline"), ("rus", "russet"), ("zeb", "zebra"), ("app", "apply"), ("app", "appetizer"),
+                           ("new", "news"), ("news", "new"), ("ga", "gas"), ("glas", "glass")):
+            with self.subTest(part=part, word=word):
+                self.assertEqual(self.find([{"id": "s1", "title": word}], query=part)["videos"], [])
+        for part, word in (("app", "apps"), ("apps", "app"), ("zebra", "Zebras!"), ("news", "news"), ("glass", "glass")):
+            with self.subTest(part=part, word=word):
                 self.assertEqual(ids_of(self.find([{"id": "s1", "title": word}], query=part)["videos"]), ["s1"])
         out = self.find([{"id": "s1", "title": "zebra air"}], query="zebra ai")
         self.assertEqual(ids_of(out["videos"]), ["s1"])
         self.assertIn("word", out["note"].lower(), "ai is not air, so not all words matched")
         both = [{"id": "s1", "title": "walrus then zebra"}, {"id": "s2", "title": "zebra"}]
         self.assertEqual(ids_of(self.find(both, query="zebra-walrus")["videos"]), ["s1"], "two words in the query")
+
+    def test_MCP5_a_word_that_ends_in_ss_is_not_the_word_of_three_letters(self):
+        for long, short in (("mass", "mas"), ("lass", "las")):
+            for word, other in ((long, short), (short, long)):
+                with self.subTest(query=word, stored=other):
+                    videos = [{"id": "s1", "title": f"plain {other}"}, {"id": "s2", "title": f"plain {word}"}]
+                    self.assertEqual(ids_of(self.find(videos, query=word)["videos"]), ["s2"])
+                    self.assertEqual(self.find(videos[:1], query=word)["videos"], [])
 
     def test_MCP5_all_matches_up_to_the_limit_are_returned(self):
         for title, count in (("zebra walrus", 30), ("zebra", 12)):  # full matches, then partial ones
@@ -1716,7 +1754,7 @@ class TestWhoseAge(unittest.TestCase):
                         made=NOW - files_old * 3600)
                 w.store([{"id": "s1", "title": "gym plan", "age": 6, "fetched": NOW - store_old * 3600}])
                 w.now = NOW
-                replies = serve(w.research(), [tool_req(i, n, a) for i, (n, a) in enumerate(calls)])
+                replies = serve(w.research(), [all_req(i, n, a) for i, (n, a) in enumerate(calls)])
                 for (tool, _), reply in zip(calls, replies):
                     hours = store_old if tool == "find_videos" else files_old
                     data = reply["result"]["structuredContent"]
@@ -1794,8 +1832,8 @@ class TestProtocolTables(unittest.TestCase):
             os.makedirs(os.path.dirname(w.db_path))
             with open(w.db_path, "wb") as fh:
                 fh.write(b"this is not a database " * 100)
-            lines = [tool_req(1, "what_to_film"), tool_req(2, "find_videos"), tool_req(3, "research_status"),
-                     tool_req(4, "ideas_for_business", {"description": FIT_WORDS}), b"nonsense\n", req(5, "ping")]
+            lines = [all_req(1, "what_to_film"), all_req(2, "find_videos"), tool_req(3, "research_status"),
+                     all_req(4, "ideas_for_business", {"description": FIT_WORDS}), b"nonsense\n", req(5, "ping")]
             env = _safe_env.subproc_env({"OCR_DB": w.db_path, "PYTHONPATH": _safe_env.ROOT})
             done = subprocess.run([sys.executable, "-m", "researcher", "mcp", "--out-dir", w.out], input=b"".join(lines),
                                   capture_output=True, timeout=60, env=env, cwd=w.dir)
@@ -1818,7 +1856,7 @@ class TestLockedStore(unittest.TestCase):
 
             def ask(name, args):
                 started = time.monotonic()
-                results[name] = serve(w.research(), [tool_req(1, name, args)])[0].get("result")
+                results[name] = serve(w.research(), [all_req(1, name, args)])[0].get("result")
                 held[name] = time.monotonic() - started
 
             holder = sqlite3.connect(w.db_path, isolation_level=None)
@@ -1881,5 +1919,624 @@ class TestPrivacyOfRefusals(unittest.TestCase):
                 self.assertNotIn(text.encode(), data, text)
 
 
+# ---------------------------------------------------------------------------------------- MCP3: the platform default
+
+NAMED = ("instagram", "tiktok", "youtube", "all")
+
+
+def mixed_world(w, specs, edit_platforms, stored_platforms):
+    """Formats, one edit style per footage clip list and stored videos, on the platforms that are given."""
+    formats, topics, platform_of = build_formats(specs, blueprint=fit_blueprint())
+    refs = [P.video(f"r{i}", platform=p, author=f"e{i}", age=1.0 + i * 0.1) for i, p in enumerate(edit_platforms)]
+    w.files(formats, [P.edit_style("e1", FOOTAGE, refs)], refs)
+    w.store([{"id": f"s{i}", "title": "budget money tips", "platform": p, "author": f"a{i}", "views": 100_000 + i}
+             for i, p in enumerate(stored_platforms)])
+    platform_of.update({v["id"]: v["platform"] for v in refs})
+    platform_of.update({f"s{i}": p for i, p in enumerate(stored_platforms)})
+    return platform_of
+
+
+DEFAULT_CALLS = [("what_to_film", {"limit": 10}), ("how_to_edit", {"footage": FOOTAGE, "limit": 5}),
+                 ("find_videos", {"limit": 25}), ("ideas_for_business", {"description": "budget money tips", "limit": 10})]
+
+
+def without_id(out):
+    return {k: v for k, v in out.items() if k != "answer_id"}
+
+
+class TestPlatformDefault(unittest.TestCase):
+    def test_MCP3_tools_list_offers_four_platforms_and_instagram_is_the_default(self):
+        with world() as w:
+            tools = serve(w.research(), [req(1, "tools/list")])[0]["result"]["tools"]
+            schemas = {t["name"]: t["inputSchema"]["properties"].get("platform") for t in tools}
+            for name in RESEARCH:
+                self.assertEqual(sorted(schemas[name]["enum"]), sorted(NAMED), name)
+                self.assertEqual(schemas[name].get("default"), "instagram", name)
+            self.assertEqual(sorted(n for n, s in schemas.items() if s), sorted(RESEARCH))
+
+    def test_MCP3_without_a_platform_every_tool_answers_for_instagram_and_all_means_no_filter(self):
+        rng, seen = random.Random(3_2026), Counter()
+        for _ in range(60):
+            specs = [(["money"], rng.random() < 0.8, [rng.choice(PLATFORMS) for _ in range(rng.randint(1, 3))])
+                     for _ in range(rng.randint(1, 6))]
+            edits = [rng.choice(PLATFORMS) for _ in range(rng.randint(1, 5))]
+            stored_on = [rng.choice(PLATFORMS) for _ in range(rng.randint(1, 8))]
+            with world() as w:
+                platform_of = mixed_world(w, specs, edits, stored_on)
+                for tool, args in DEFAULT_CALLS:
+                    plain = w.ask(tool, **args)
+                    self.assertEqual(plain["platform"], "instagram", tool)
+                    for unset in (None, "", "instagram"):
+                        self.assertEqual(without_id(w.ask(tool, platform=unset, **args)), without_id(plain),
+                                         (tool, unset))
+                    reply = serve(w.research(), [tool_req(1, tool, args)])[0]["result"]
+                    self.assertEqual(without_id(reply["structuredContent"]), without_id(plain), tool)
+                    shown = [v for _, v in seen_videos(tool, plain)]
+                    self.assertEqual({platform_of[v["id"]] for v in shown} - {"instagram"}, set(), (tool, specs))
+                    every = w.ask(tool, platform="all", **args)
+                    self.assertIsNone(every["platform"], tool)
+                    wide = {v["id"] for _, v in seen_videos(tool, every)}
+                    seen[tool, "instagram shown"] += bool(shown)
+                    seen[tool, "all shows another platform"] += any(platform_of[i] != "instagram" for i in wide)
+                    seen[tool, "only other platforms stored"] += bool(wide) and not shown
+                    if tool == "find_videos":  # nothing but the platform can hide one of these
+                        self.assertEqual(wide, {f"s{i}" for i in range(len(stored_on))})
+                        self.assertEqual({v["id"] for v in shown},
+                                         {f"s{i}" for i, p in enumerate(stored_on) if p == "instagram"})
+                    if tool == "how_to_edit":
+                        self.assertEqual(bool(wide), True, "a clip of this footage is in the file")
+                        self.assertEqual(bool(shown), "instagram" in edits)
+                    if tool in ("what_to_film", "ideas_for_business"):
+                        on_instagram = {f"f{i}" for i, (_, _, plats) in enumerate(specs) if "instagram" in plats}
+                        self.assertEqual(set(ids_of(plain["formats"])), on_instagram, (tool, specs))
+                        self.assertEqual(set(ids_of(every["formats"])), {f"f{i}" for i in range(len(specs))}, tool)
+        for tool, _ in DEFAULT_CALLS:
+            for case in ("instagram shown", "all shows another platform", "only other platforms stored"):
+                self.assertGreaterEqual(seen[tool, case], 3, (tool, case, seen))
+
+    def test_MCP3_the_note_says_that_the_numbers_of_a_format_count_every_platform(self):
+        rng, seen = random.Random(33_2026), Counter()
+        said = re.compile(r"\b(every|all)\b[^.]*\bplatforms?\b")
+        for _ in range(60):
+            specs = [(rng.choice([["money"], ["general"]]), True, [rng.choice(PLATFORMS) for _ in range(rng.randint(1, 3))])
+                     for _ in range(rng.randint(1, 4))]
+            with world() as w:
+                formats, _, _ = build_formats(specs, blueprint=fit_blueprint())
+                w.files(formats)
+                for platform in (None, *NAMED[:3]):
+                    for tool, args in (("what_to_film", {}), ("what_to_film", {"topic": "money"}),
+                                       ("ideas_for_business", {"description": "budget money tips"})):
+                        out = w.ask(tool, limit=10, **args, **({"platform": platform} if platform else {}))
+                        items = out["formats"] + out.get("from_other_topics", [])
+                        if not out["formats"]:  # formats of other topics alone have a test of their own, below
+                            seen["nothing shown in formats"] += 1
+                            continue
+                        self.assertRegex(out["note"].lower(), said, (tool, args, platform, specs))
+                        for f in items:  # the numbers are those of the file, whatever platform was asked
+                            made = formats[int(f["id"][1:])]["evidence"]
+                            self.assertEqual((f["passed_50k"], f["videos_checked"], f["creators"], f["creators_past_50k"]),
+                                             (made["hits"], made["checked"], made["creators"], made["hit_creators"]))
+                        seen["asked " + (platform or "nothing")] += 1
+        for case, least in (("asked nothing", 40), ("asked instagram", 40), ("asked tiktok", 40), ("asked youtube", 40),
+                            ("nothing shown in formats", 10)):
+            self.assertGreaterEqual(seen[case], least, (case, seen))
+
+    def test_MCP3_the_note_says_it_also_when_only_formats_of_other_topics_are_shown(self):
+        with world() as w:
+            w.files([fmt("wide", vids([1.0], platform="instagram"), topics=("general",))])
+            out = w.ask("what_to_film", topic="money")
+            self.assertEqual((out["platform"], ids_of(out["formats"]), ids_of(out["from_other_topics"])),
+                             ("instagram", [], ["wide"]))
+            self.assertRegex(out["note"].lower(), r"\b(every|all)\b[^.]*\bplatforms?\b")
+
+    def test_MCP3_how_to_edit_uses_the_clips_of_the_asked_platform_only(self):
+        rng, seen = random.Random(10_2026), Counter()
+        for _ in range(70):
+            n = rng.randint(1, 8)
+            authors = [f"m{rng.randrange(5)}" for _ in range(n)]
+            refs = [P.video(f"r{i}", platform=rng.choice(PLATFORMS), author=authors[i], age=1.0 + i * 0.1,
+                            views=rng.choice([60_000, 120_000, 300_000, 900_000])) for i in range(n)]
+            with world() as w:
+                w.files([], [P.edit_style("e1", FOOTAGE, refs)], refs)
+                for platform in (None, *NAMED[:3]):
+                    p = platform or "instagram"
+                    args = {"footage": FOOTAGE, "limit": 5, **({"platform": platform} if platform else {})}
+                    out = w.ask("how_to_edit", **args)
+                    mine = [v for v in refs if v["platform"] == p]
+                    context = (p, [(v["platform"], v["author"], v["views"]) for v in refs], out)
+                    self.assertEqual(out["platform"], p)
+                    if not mine:
+                        self.assertEqual(out["edits"], [], context)
+                        seen["no clip on the platform"] += 1
+                        continue
+                    with world() as only:  # a store and files that never held another platform
+                        only.files([], [P.edit_style("e1", FOOTAGE, mine)], mine)
+                        alone = only.ask("how_to_edit", footage=FOOTAGE, limit=5, platform=p)
+                    self.assertEqual(out["edits"], alone["edits"], context)
+                    self.assertEqual(len(out["edits"]), 1, context)  # these clips are all cut in one way
+                    edit = out["edits"][0]
+                    creators = len({v["author"] for v in mine})
+                    ids = [v["id"] for v in edit["examples"]]
+                    self.assertTrue(ids and set(ids) <= {v["id"] for v in mine}, context)
+                    self.assertEqual(edit["evidence"], "proven" if creators >= 2 else "unproven", context)
+                    why = " ".join(edit["why"])
+                    self.assertRegex(why, rf"\b{creators} creators?\b", context)
+                    views = sorted(v["views"] for v in mine)
+                    median = (views[(len(views) - 1) // 2] + views[len(views) // 2]) / 2
+                    said = re.search(r"(\d+(?:\.\d+)?)([KM]?) median views", why)
+                    self.assertIsNotNone(said, why)
+                    unit = {"": 1, "K": 1e3, "M": 1e6}[said.group(2)]
+                    self.assertAlmostEqual(float(said.group(1)) * unit, median,
+                                           delta=unit * (0.05 if unit == 1e6 else 0.5) + 1e-6, msg=context)
+                    seen["edit on " + p] += 1
+                    seen["other platforms left out"] += len(mine) < len(refs)
+                    seen["proof lost on one platform"] += creators < 2 <= len({v["author"] for v in refs})
+                    seen["median differs from all"] += median != sorted(v["views"] for v in refs)[len(refs) // 2]
+        for case, least in (("no clip on the platform", 30), ("edit on instagram", 20), ("edit on tiktok", 15),
+                            ("edit on youtube", 15), ("other platforms left out", 40),
+                            ("proof lost on one platform", 8), ("median differs from all", 10)):
+            self.assertGreaterEqual(seen[case], least, (case, seen))
+
+    def test_ES10_how_to_edit_names_platform_all_when_the_exact_fit_is_elsewhere(self):
+        rng, seen = random.Random(100_2026), Counter()
+        for _ in range(60):
+            refs = {f: [P.video(f"{f}{i}", platform=rng.choice(PLATFORMS), author=f"a{i}", footage=f, age=1.0 + i)
+                        for i in range(rng.randint(0, 3))] for f in (FOOTAGE, "desk_vlog")}
+            every = refs[FOOTAGE] + refs["desk_vlog"]
+            with world() as w:
+                w.files([], [P.edit_style("e_" + f, f, v) for f, v in refs.items() if v], every)
+                for platform in (None, *NAMED[:3]):
+                    p = platform or "instagram"
+                    out = w.ask("how_to_edit", footage=FOOTAGE, **({"platform": platform} if platform else {}))
+                    exact = any(v["platform"] == p for v in refs[FOOTAGE])
+                    if exact or not any(v["platform"] != p for v in refs[FOOTAGE]):
+                        continue
+                    self.assertRegex(out["note"].lower(), r"platform\W+all\b", (p, out))
+                    seen["asked " + (platform or "nothing")] += 1
+                    seen["a close fit is shown"] += bool(out["edits"])
+                    seen["nothing is shown"] += not out["edits"]
+        for case in ("asked nothing", "asked instagram", "asked tiktok", "asked youtube", "a close fit is shown",
+                     "nothing is shown"):
+            self.assertGreaterEqual(seen[case], 8, (case, seen))
+
+
+class TestFindElsewhere(unittest.TestCase):
+    def test_MCP5_matches_on_other_platforms_are_counted_and_platform_all_is_named(self):
+        rng, seen = random.Random(55_2026), Counter()
+        named = re.compile(r"platform\W+all\b")
+        for _ in range(140):  # whole words match less often than starts of words did, so more worlds reach each case
+            pool = rng.sample(VOCAB, rng.choice([2, 3, 4, 6]))
+            videos = [random_video(rng, i, pool) for i in range(rng.randint(2, 9))]
+            home = rng.choice([None, *PLATFORMS])  # many stores lean to one platform
+            for v in videos:
+                v["platform"] = home if home and rng.random() < 0.8 else rng.choice(PLATFORMS)
+            with world() as w:
+                w.now = NOW
+                w.files([])
+                w.store(videos)
+                for _ in range(8):
+                    query = [rng.choice(pool) for _ in range(rng.choice([1, 1, 2, 3, 4]))]
+                    if rng.random() < 0.3:  # a word nobody has, so that only some of the words can match
+                        query.append(rng.choice([x for x in VOCAB if x not in pool]))
+                    q = sorted({one_form(x) for x in query})
+                    platform = rng.choice([None, *NAMED])
+                    if rng.random() < 0.5:  # ask one platform for words that a video of another one has
+                        one = rng.choice(videos)
+                        has = [x for x in VOCAB if model_hits(one, [x])]
+                        query = rng.sample(has, min(len(has), rng.choice([2, 2, 3]))) or query
+                        q = sorted({one_form(x) for x in query})
+                        platform = rng.choice([x for x in PLATFORMS if x != one["platform"]])
+                        platform = None if platform == "instagram" and rng.random() < 0.5 else platform
+                    topic = rng.choice([None, None, None, "beauty", "fitness"])
+                    days, min_views = rng.choice([3, 7, 14, 14]), rng.choice([0, 50_000, 50_000, 80_000])
+                    args = {"query": " ".join(query), "days": days, "min_views": min_views, "limit": rng.choice([1, 8, 25])}
+                    args.update({k: v for k, v in (("platform", platform), ("topic", topic)) if v})
+                    out = w.ask("find_videos", **args)
+                    p = platform or "instagram"
+                    note = out["note"].lower()
+
+                    def passes(v):  # every filter but the platform
+                        return (v["age"] <= days and topic in (None, v["topic"]) and not v["out"]
+                                and v["views"] >= min_views)
+
+                    here = [v for v in videos if passes(v) and p in ("all", v["platform"])]
+                    full_here = [v for v in here if model_hits(v, q) == len(q)]
+                    e = sum(passes(v) and p not in ("all", v["platform"]) and model_hits(v, q) == len(q) for v in videos)
+                    partial = bool(out["videos"]) and not full_here
+                    context = (args, [(v["platform"], model_hits(v, q), v["views"], v["age"], v["topic"], v["out"])
+                                      for v in videos], ids_of(out["videos"]), note)
+                    if p != "all":
+                        self.assertTrue(all(v["platform"] == p for v in out["videos"]), context)
+                    if e and (not out["videos"] or partial):
+                        self.assertRegex(note, named, context)
+                        self.assertRegex(note, rf"\b{e}\b", context)
+                        seen["named, nothing shown"] += not out["videos"]
+                        seen["named, partial shown"] += partial
+                        seen["named, two or more"] += e >= 2
+                        seen["named without a platform given"] += platform is None
+                        seen["named on " + p] += 1
+                    else:
+                        self.assertNotRegex(note, named, context)
+                        seen["not named, all words matched here"] += bool(full_here) and e > 0
+                        seen["not named, none elsewhere and nothing shown"] += p != "all" and not e and not out["videos"]
+                        seen["not named, none elsewhere and partial"] += p != "all" and not e and partial
+                        seen["not named, asked all and partial or empty"] += p == "all" and (partial or not out["videos"])
+                        seen["not named, only a filtered one elsewhere"] += (not out["videos"] and p != "all" and any(
+                            v["platform"] != p and not passes(v) and model_hits(v, q) == len(q) for v in videos))
+        for case, least in (("named, nothing shown", 25), ("named, partial shown", 15), ("named, two or more", 15),
+                            ("named without a platform given", 10), ("named on instagram", 10), ("named on tiktok", 10),
+                            ("named on youtube", 10), ("not named, all words matched here", 25),
+                            ("not named, none elsewhere and nothing shown", 25),
+                            ("not named, none elsewhere and partial", 15),
+                            ("not named, asked all and partial or empty", 25),
+                            ("not named, only a filtered one elsewhere", 10)):
+            self.assertGreaterEqual(seen[case], least, (case, seen))
+
+    def test_MCP5_without_words_matches_on_other_platforms_are_counted_when_nothing_is_shown(self):
+        with world() as w:
+            w.files([])
+            w.store([{"id": f"s{i}", "title": "zebra", "author": f"a{i}", "platform": p}
+                     for i, p in enumerate(["tiktok", "youtube", "tiktok"])])
+            out = w.ask("find_videos")
+            self.assertEqual(out["videos"], [])
+            self.assertRegex(out["note"].lower(), r"platform\W+all\b")
+            self.assertRegex(out["note"], r"\b3\b")
+
+
+# ---------------------------------------------------------------------------------------- MCP6: "at least" counts
+
+def video_line(text, url):
+    lines = [line for line in text.split("\n") if line.rstrip().endswith(url)]
+    assert lines, (url, text)
+    return lines
+
+
+class TestAtLeast(unittest.TestCase):
+    def check(self, w, tool, args, at_least, seen, where):
+        result = serve(w.research(), [tool_req(1, tool, args)])[0]["result"]
+        self.assertFalse(result.get("isError"), result)
+        text = result["content"][0]["text"]
+        shown = list(seen_videos(tool, result["structuredContent"]))
+        for place, v in shown:
+            flag = at_least[v["id"]]
+            self.assertEqual(v.get("views_at_least") is True, flag, (tool, place, v))
+            for line in video_line(text, v["url"]):  # a video in two lists has two lines, both say the same
+                self.assertEqual("at least" in line.lower(), flag, (tool, line))
+            seen[where, place.split("[")[0], flag] += 1
+
+    def test_MCP6_a_stored_video_is_at_least_when_its_newest_count_is_the_free_one(self):
+        rng, seen = random.Random(6_6_2026), Counter()
+        for _ in range(60):
+            videos, at_least = [], {}
+            for i in range(rng.randint(1, 8)):
+                views = rng.choice([60_000, 90_000, 250_000, 1_200_000]) + i
+                kind = rng.choice(["free", "none", "paid higher", "paid lower", "later paid count"])
+                free = {"free": views, "none": None, "paid higher": views - 1, "paid lower": views + 1,
+                        "later paid count": views - 500}[kind]
+                videos.append((f"s{i}", views, free, kind))
+                at_least[f"s{i}"] = kind == "free"
+                seen[kind] += 1
+            with world() as w:
+                w.files([])
+                with w.db() as db:
+                    for i, (vid, views, free, kind) in enumerate(videos):
+                        base = {"id": vid, "kind": "video", "platform": "instagram",
+                                "url": f"https://www.instagram.com/reel/{vid}/", "author": f"a{i}", "title": "zebra",
+                                "text": "", "published_at": NOW - DAY, "duration": 30.0}
+                        extra = {} if free is None else {"free_views": free}
+                        if kind == "later paid count":  # first the free count, then a different one of a paid source
+                            D.upsert_item(db, 1, {**base, "metrics": {"views": free}, "extra": extra,
+                                                  "fetched_at": NOW - 100})
+                        D.upsert_item(db, 1, {**base, "metrics": {"views": views}, "extra": extra, "fetched_at": NOW})
+                out = w.ask("find_videos", limit=25)
+                self.assertEqual({v["id"]: v["views"] for v in out["videos"]}, {vid: n for vid, n, _, _ in videos})
+                self.check(w, "find_videos", {"limit": 25}, at_least, seen, "store")
+        for case, least in (("free", 25), ("none", 25), ("paid higher", 25), ("paid lower", 25),
+                            ("later paid count", 25), (("store", "videos", True), 25), (("store", "videos", False), 100)):
+            self.assertGreaterEqual(seen[case], least, (case, seen))
+
+    def test_MCP6_the_page_files_carry_at_least_into_every_list(self):
+        rng, seen = random.Random(60_2026), Counter()
+        for _ in range(50):
+            videos, at_least = [], {}
+            for i in range(rng.randint(1, 3)):
+                v = P.video(f"ig:{i}", platform="instagram", author=f"a{i}", age=1.0 + i)
+                mark = rng.choice([True, True, False, None])
+                if mark is not None:  # references carry it at the top, format examples inside `numbers`
+                    v["at_least"] = mark
+                    v["numbers"] = {**v["numbers"], "at_least": mark}
+                videos.append(v)
+                at_least[v["id"]] = mark is True
+            with world() as w:
+                w.files([fmt("own", videos, blueprint=fit_blueprint()), fmt("wide", videos, topics=("general",))],
+                        [P.edit_style("e1", FOOTAGE, videos)], videos)
+                for tool, args in (("what_to_film", {"topic": "money", "limit": 10}),
+                                   ("how_to_edit", {"footage": FOOTAGE}),
+                                   ("how_to_edit", {"footage": FOOTAGE, "platform": "all"}),
+                                   ("ideas_for_business", {"description": "budget money tips"})):
+                    self.check(w, tool, args, at_least, seen, tool)
+        for where in (("what_to_film", "formats"), ("what_to_film", "from_other_topics"), ("how_to_edit", "edits"),
+                      ("ideas_for_business", "formats")):
+            for flag in (True, False):
+                self.assertGreaterEqual(seen[(*where, flag)], 15, (where, flag, seen))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------------------- MCP12: talk type
+
+def talk_reel(iid, **kw):
+    """A stored reel that a person talks in, about AI tools unless said otherwise (see tests/test_talk_types.py)."""
+    return TT.reel(iid, **{"creator": "c_" + iid, "views": 60_000, "title": "My honest take", **kw})
+
+
+@contextlib.contextmanager
+def talk_world(reels, styles=(), refs=()):
+    with world() as w:
+        w.now = NOW
+        w.files([], list(styles), list(refs))
+        with w.db() as db:
+            TT.put(db, reels)
+        yield w
+
+
+def ref(r, footage=FOOTAGE):
+    """The same reel as a measured clip of the edit files."""
+    return P.video(r["id"], footage=footage, platform=r["platform"], author=r["creator"], age=r["age"], views=r["views"])
+
+
+def footage_styles(refs):
+    by = {}
+    for r in refs:
+        by.setdefault(r["footage"], []).append(r)
+    return [P.edit_style("e_" + f, f, v) for f, v in by.items()]
+
+
+def names_footage(why, footage):
+    return footage in why.lower() or footage.replace("_", " ") in why.lower() or (
+        footage == "talking_head_selfie" and re.search(r"talking[- ]head", why.lower()) is not None)
+
+
+def claims_there_is_none(why, footage):
+    """A sentence that says there is no such hit at all, without saying that it speaks of this footage."""
+    none = r"\b(no|zero|0)\b[^.]*\b(hits?|reels?|videos?|clips?)\b|\bnothing\b[^.]*\bfound\b"
+    return [x for x in re.split(r"(?<=[.!?])\s+", why) if re.search(none, x.lower()) and not names_footage(x, footage)]
+
+
+def chosen_by_the_rules(reels, t, topic, words, platform, days, min_views=50_000):
+    """TT3 to TT7 without a limit. Every passing reel here has under 100,000 views and no follower count, so
+    no one of them broke out more than another."""
+    rows = []
+    for r in reels:
+        texts = [r["title"], r["caption"], r["hook"], *r["screen"]]
+        if (r["read"] and r["answered"] and TT.model_label(r["speaker"], r["answer"], r["quote"], texts) == t
+                and r["views"] >= min_views and r["age"] <= days and platform in (None, r["platform"])
+                and "pov skit" not in r["title"]):
+            have = {V.stem(x) for text in (*texts, r["happens"], r["topic"]) for x in TT.words_of(text)}
+            rows.append(TT.row(r["id"], r["creator"], r["niche"], 0.0, r["views"], have))
+    ids, status, _ = TT.model_select(rows, topic, {V.stem(x) for x in words}, None)
+    return ids, status, {r["id"]: TT.model_tier(r["niche"], topic) for r in rows}
+
+
+# Most reels pass every rule, so that there is something to order and to widen. One in three has one thing against it.
+FLAWS = ({"views": 49_999}, {"age": 21.5}, {"platform": "tiktok"}, {"title": "walrus pov skit"}, {"answer": "news"},
+         {"answer": "other"}, {"speaker": False}, {"read": False}, {"answered": False})
+TALK_REEL = st.builds(
+    lambda good, flaw: {**good, **flaw},
+    st.fixed_dictionaries({
+        "creator": st.sampled_from(("ana", "@Ana", "ben", "cy", "dee", "eve")),
+        "niche": st.sampled_from(("ai_tools", "ai_tools", "ai_tools", "business", "creator", "education", "food")),
+        "views": st.sampled_from((50_000, 60_000, 60_000, 70_000, 90_000)),
+        "age": st.sampled_from((1.0, 3.0, 10.0, 14.0, 18.0, 21.0)),
+        "title": st.sampled_from(("My honest take", "zebras and lanterns", "walrus report")),
+    }),
+    st.sampled_from(({},) * 18 + FLAWS))
+
+
+class TestTalkType(unittest.TestCase):
+    def test_MCP12_find_videos_with_a_talk_type_is_the_rules_result(self):
+        seen = Counter()
+
+        @prop(90)
+        @given(specs=st.lists(TALK_REEL, min_size=4, max_size=9), topic=st.sampled_from((None, "ai_tools", "education", "travel")),
+           query=st.sampled_from(([], ["zebra"], ["walrus"], ["zebras", "lantern"], ["zebra", "walrus"])),
+           platform=st.sampled_from((None, None, "tiktok", "all")), days=st.sampled_from((None, None, 3, 14, 21)),
+           min_views=st.sampled_from((None, 70_000)), limit=st.sampled_from((25, 25, 25, 3, 1)),
+           sort=st.sampled_from(("views", "newest", "breakout")))
+        def check(specs, topic, query, platform, days, min_views, limit, sort):
+            reels = [talk_reel(f"r{i}", **s) for i, s in enumerate(specs)]
+            args = {"talk_type": "camera", "limit": limit, "sort": sort}
+            args.update({k: v for k, v in (("topic", topic), ("query", " ".join(query)), ("platform", platform),
+                                           ("days", days), ("min_views", min_views)) if v})
+            with talk_world(reels) as w:
+                out = w.ask("find_videos", **args)
+            p = None if platform == "all" else platform or "instagram"
+            ids, status, tiers = chosen_by_the_rules(reels, "camera", topic, query, p, days or 21, min_views or 50_000)
+            context = (args, specs, out["note"])
+            self.assertEqual([v["id"] for v in out["videos"]], ids[:limit], context)
+            if limit == 25:
+                self.assertEqual(out["evidence_status"], status, context)
+            by_id = {r["id"]: r for r in reels}
+            for v in out["videos"]:
+                self.assertEqual((v["talk_type"], v["topic"], v["niche_tier"]),
+                                 ("camera", by_id[v["id"]]["niche"], tiers[v["id"]]), context)
+            shown = [by_id[v["id"]] for v in out["videos"]]
+            seen["several shown"] += len(shown) > 1
+            seen["widened"] += any(tiers[r["id"]] > 0 for r in shown)
+            seen["older than 14 days shown"] += any(r["age"] > 14 for r in shown)
+            seen["limit cuts"] += len(ids) > limit
+            seen["the words change the order"] += ids != chosen_by_the_rules(reels, "camera", topic, (), p, days or 21, min_views or 50_000)[0]
+            seen[status] += 1
+            seen["one stored is ruled out"] += any(r["id"] not in tiers for r in reels)
+
+        check()
+        for case, least in (("several shown", 20), ("widened", 8), ("older than 14 days shown", 8), ("limit cuts", 8),
+                            ("the words change the order", 8), ("ok", 3), ("partial", 15), ("not_enough_evidence", 5),
+                            ("one stored is ruled out", 20)):
+            self.assertGreaterEqual(seen[case], least, (case, seen))
+
+    def test_MCP12_returned_in_answers_counts_only_the_videos_of_the_asked_topic(self):
+        # asked topic: education. ai_tools and creator are its neighbours, so they fill the answer at tier 1 and 2.
+        cases = (("some", ("education", "ai_tools", "creator"), 1), ("none", ("ai_tools", "creator", "ai_tools"), 0),
+                 ("all", ("education", "education", "education"), 3))
+        for name, niches, own in cases:
+            with self.subTest(case=name), talk_world([talk_reel(f"r{i}", niche=n) for i, n in enumerate(niches)]) as w:
+                out = w.ask("find_videos", talk_type="camera", topic="education")
+                self.assertEqual(len(out["videos"]), 3, "all three are given")
+                self.assertEqual(sum(v["niche_tier"] == 0 for v in out["videos"]), own)
+                with w.db() as db:
+                    rows = db.execute("SELECT returned FROM answers WHERE tool='find_videos'").fetchall()
+                self.assertEqual([row[0] for row in rows], [own])
+
+    def test_MCP12_status_and_why_are_said(self):
+        with talk_world([talk_reel("e1", niche="education"), talk_reel("a1", niche="ai_tools")]) as w:
+            out = w.ask("find_videos", talk_type="camera", topic="education")
+        self.assertEqual([v["id"] for v in out["videos"]], ["e1", "a1"])
+        self.assertEqual(out["evidence_status"], "partial")
+        self.assertRegex(out["note"], r"\b2\b")
+        self.assertRegex(out["note"].lower(), r"ai[_ ]tools|ai & tools")
+        with talk_world([talk_reel("n1", answer="news", quote="honest take")]) as w:
+            none = w.ask("find_videos", talk_type="camera")
+        self.assertEqual((none["videos"], none["evidence_status"]), ([], "not_enough_evidence"))
+
+    def test_MCP12_a_query_that_names_a_topic_gives_it(self):
+        reels = [talk_reel("ai", niche="ai_tools", views=90_000)] + [talk_reel(f"gym{i}", niche="fitness") for i in range(3)]
+        with talk_world(reels) as w:
+            named = w.ask("find_videos", talk_type="camera", query="gym workout")
+            plain = w.ask("find_videos", talk_type="camera")
+        self.assertEqual([v["id"] for v in named["videos"]], ["gym0", "gym1", "gym2"])
+        self.assertEqual({v["niche_tier"] for v in named["videos"]}, {0})
+        self.assertEqual(plain["videos"][0]["id"], "ai", "without a topic the views lead")
+
+    def test_MCP12_a_floor_below_50000_is_used(self):
+        with talk_world([talk_reel("small", views=20_000), talk_reel("tiny", views=9_999)]) as w:
+            out = w.ask("find_videos", talk_type="camera", min_views=10_000)
+        self.assertEqual([v["id"] for v in out["videos"]], ["small"])
+
+    def test_MCP12_days_is_21_with_a_talk_type_and_14_without(self):
+        reels = [talk_reel("old", age=18.0), talk_reel("new", age=2.0)]
+        with talk_world(reels, footage_styles([ref(r) for r in reels]), [ref(r) for r in reels]) as w:
+            def videos(**kw):
+                return sorted(v["id"] for v in w.ask("find_videos", **kw)["videos"])
+
+            def clips(**kw):
+                return sorted(v["id"] for e in w.ask("how_to_edit", footage=FOOTAGE, **kw)["edits"] for v in e["examples"])
+
+            for tool in (videos, clips):
+                self.assertEqual(tool(talk_type="camera"), ["new", "old"], tool.__name__)
+                self.assertEqual(tool(talk_type="camera", days=14), ["new"], tool.__name__)
+                self.assertEqual(tool(), ["new"], tool.__name__)
+
+    def test_MCP12_how_to_edit_uses_only_the_chosen_clips(self):
+        seen = Counter()
+
+        @prop(50)
+        @given(specs=st.lists(st.tuples(TALK_REEL, st.sampled_from((FOOTAGE, FOOTAGE, FOOTAGE, "desk_vlog", None))), min_size=3, max_size=9),
+               topic=st.sampled_from((None, "ai_tools", "education")), platform=st.sampled_from((None, None, "tiktok", "all")),
+               say_footage=st.booleans())
+        def check(specs, topic, platform, say_footage):
+            reels = [talk_reel(f"r{i}", **s) for i, (s, _) in enumerate(specs)]
+            clips = [ref(r, f) for r, (_, f) in zip(reels, specs) if f]  # None: stored, but its cuts were not measured
+            args = {"talk_type": "camera", "limit": 5}
+            args.update({k: v for k, v in (("topic", topic), ("platform", platform)) if v})
+            if say_footage or not topic:
+                args["footage"] = FOOTAGE
+            with talk_world(reels, footage_styles(clips), clips) as w:
+                out = w.ask("how_to_edit", **args)
+            p = None if platform == "all" else platform or "instagram"
+            measured = {c["id"] for c in clips if c["footage"] == FOOTAGE}
+            ids, status, _ = chosen_by_the_rules([r for r in reels if r["id"] in measured], "camera", topic, (), p, 21)
+            context = (args, specs, ids, out["note"], out.get("evidence_why"))
+            self.assertEqual(out["evidence_status"], status, context)
+            shown = {v["id"] for e in out["edits"] for v in e["examples"]}
+            self.assertLessEqual(shown, set(ids), context)
+            seen[status] += 1
+            seen["a passing hit that was not measured, or has other footage"] += any(
+                r["id"] not in measured for r in reels
+                if r["id"] in chosen_by_the_rules(reels, "camera", topic, (), p, 21)[0])
+            if not ids:
+                self.assertTrue(names_footage(out["evidence_why"], FOOTAGE), context)
+                self.assertEqual(claims_there_is_none(out["evidence_why"], FOOTAGE), [], context)
+                self.assertEqual(out["edits"], [], context)
+                self.assertIn("not enough", out["note"].lower(), context)
+                return
+            self.assertTrue(shown, context)
+            seen["several chosen"] += len(ids) > 1
+            seen["some clips not chosen"] += len(ids) < len(measured)
+            seen["compared with a world of the chosen ones"] += bool(p)
+            if p:  # every count, step and proof: the same as for files that never held another clip
+                only = [c for c in clips if c["id"] in ids]
+                with world() as alone:
+                    alone.now = NOW
+                    alone.files([], footage_styles(only), only)
+                    want = alone.ask("how_to_edit", footage=FOOTAGE, limit=5, days=21, platform=p)
+                self.assertEqual(out["edits"], want["edits"], context)
+
+        check()
+        for case, least in (("ok", 4), ("partial", 8), ("not_enough_evidence", 8), ("several chosen", 12),
+                            ("some clips not chosen", 12), ("compared with a world of the chosen ones", 15),
+                            ("a passing hit that was not measured, or has other footage", 8)):
+            self.assertGreaterEqual(seen[case], least, (case, seen))
+
+    def test_MCP12_hits_of_the_type_with_other_footage_are_not_denied(self):
+        reels = [talk_reel(f"r{i}") for i in range(3)]
+        for stored, asked in (("desk_vlog", FOOTAGE), (FOOTAGE, "desk_vlog"), (FOOTAGE, "screen_demo")):
+            clips = [ref(r, stored) for r in reels]
+            with self.subTest(stored=stored, asked=asked), talk_world(reels, footage_styles(clips), clips) as w:
+                self.assertEqual(len(w.ask("find_videos", talk_type="camera")["videos"]), 3, "hits of the type exist")
+                out = w.ask("how_to_edit", talk_type="camera", footage=asked)
+                self.assertEqual((out["edits"], out["evidence_status"]), ([], "not_enough_evidence"))
+                self.assertIn("not enough", out["note"].lower())
+                self.assertTrue(names_footage(out["evidence_why"], asked), out["evidence_why"])
+                self.assertEqual(claims_there_is_none(out["evidence_why"], asked), [], out["evidence_why"])
+
+    def test_MCP12_how_to_edit_takes_the_topic_from_about_and_says_how_far_it_widened(self):
+        reels = ([talk_reel("ai", niche="ai_tools", views=90_000)] + [talk_reel(f"gym{i}", niche="fitness") for i in range(3)])
+        clips = [ref(r) for r in reels]
+        with talk_world(reels, footage_styles(clips), clips) as w:
+            out = w.ask("how_to_edit", talk_type="camera", footage=FOOTAGE, about="my gym workout")
+            wide = w.ask("how_to_edit", talk_type="camera", topic="education")
+        self.assertEqual(out["evidence_status"], "ok")
+        self.assertLessEqual({v["id"] for e in out["edits"] for v in e["examples"]}, {"gym0", "gym1", "gym2"})
+        self.assertTrue(out["edits"])
+        self.assertEqual(wide["evidence_status"], "partial")
+        self.assertRegex(wide["evidence_why"].lower(), r"ai[_ ]tools|ai & tools")
+
+    def test_MCP12_without_a_talk_type_nothing_changes(self):
+        seen = Counter()
+
+        @prop(30)
+        @given(specs=st.lists(TALK_REEL, min_size=1, max_size=7), query=st.sampled_from((None, "zebra", "walrus")),
+               sort=st.sampled_from(("views", "newest", "breakout")), platform=st.sampled_from((None, "all")))
+        def check(specs, query, sort, platform):
+            reels = [talk_reel(f"r{i}", **s) for i, s in enumerate(specs)]
+            clips = [ref(r) for r in reels]
+            answers = []
+            for sorted_by_a_model in (True, False):
+                mine = [{**r, "answered": r["answered"] and sorted_by_a_model} for r in reels]
+                with talk_world(mine, footage_styles(clips), clips) as w:
+                    args = {k: v for k, v in (("query", query), ("platform", platform)) if v}
+                    find = w.ask("find_videos", sort=sort, **args)
+                    edit = w.ask("how_to_edit", footage=FOOTAGE, **({"platform": platform} if platform else {}))
+                answers.append((without_id(find), without_id(edit)))
+            self.assertEqual(answers[0], answers[1])
+            find, edit = answers[0]
+            self.assertNotIn("evidence_status", find)
+            self.assertNotIn("evidence_status", edit)
+            for v in find["videos"]:
+                self.assertNotIn("niche_tier", v)
+                self.assertNotIn("talk_type", v)
+            shown = [next(r for r in reels if r["id"] == v["id"]) for v in find["videos"]]
+            self.assertTrue(all(r["age"] <= 14 for r in shown), "days is still 14")
+            if not query and sort == "views":
+                self.assertEqual([r["views"] for r in shown], sorted((r["views"] for r in shown), reverse=True))
+            seen["videos shown"] += bool(shown)
+            seen["edits shown"] += bool(edit["edits"])
+            seen["a shown one has a stored talk type"] += any(r["answered"] for r in shown)
+            seen["a stored one older than 14 days"] += any(r["age"] > 14 for r in reels)
+
+        check()
+        for case in ("videos shown", "edits shown", "a shown one has a stored talk type", "a stored one older than 14 days"):
+            self.assertGreaterEqual(seen[case], 8, (case, seen))

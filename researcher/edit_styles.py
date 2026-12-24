@@ -157,7 +157,8 @@ def _reference(item: dict, kind: str, edit: dict, now_ts: float) -> dict:
         "author": str(item.get("author") or ""), "title": str(item.get("title") or ""),
         "thumbnail_url": formats._extract_thumbnail(item), "published_at": int(item["published_at"]),
         "age_days": round(recency.age_days(item["published_at"], now_ts), 1), "views": int(views),
-        "outlier": (item.get("numbers") or {}).get("outlier"), "duration": round(dur, 1) if dur else None,
+        "outlier": (item.get("numbers") or {}).get("outlier"),
+        **({"at_least": True} if (item.get("numbers") or {}).get("at_least") else {}), "duration": round(dur, 1) if dur else None,
         "footage": kind, "vertical": verticals.of_item(item), "hook_quote": str(desc.get("hook_quote") or ""),
         "what_happens": str(desc.get("what_happens") or ""), "edit": edit,
     }
@@ -262,6 +263,14 @@ def _style(key: tuple[str, str, str], refs: list[dict]) -> dict:
     }
 
 
+def _styles(groups: dict) -> list[dict]:
+    return sorted((_style(k, v) for k, v in groups.items()), key=lambda s: (not s["proven"], -s["creator_count"], -s["median_views"], s["style_id"]))
+
+
+def _footage_types(refs) -> list[dict]:
+    return [{"key": k, **v, "references": sum(1 for r in refs if r["footage"] == k)} for k, v in FOOTAGE_TYPES.items()]
+
+
 def build(items, *, now_ts, max_age_days=recency.DEFAULT_MAX_AGE_DAYS, min_views: int = MIN_VIEWS) -> dict:
     """Edit styles from recent hits whose frames were seen and whose cuts were measured."""
     window = recency.clamp_max_age(max_age_days)
@@ -289,15 +298,29 @@ def build(items, *, now_ts, max_age_days=recency.DEFAULT_MAX_AGE_DAYS, min_views
         ref = _reference(it, kind, edit, now_ts)
         refs.append(ref)
         groups.setdefault((kind, edit["pace"], family), []).append(ref)
-    styles = [_style(k, v) for k, v in groups.items()]
-    styles.sort(key=lambda s: (not s["proven"], -s["creator_count"], -s["median_views"], s["style_id"]))
+    styles = _styles(groups)
     refs.sort(key=lambda r: (-r["views"], r["id"]))
     stats["references"], stats["styles"] = len(refs), len(styles)
     return {
         "schema": SCHEMA, "generated_at": int(now_ts), "max_age_days": window, "min_views": min_views, "stats": stats,
-        "footage_types": [{"key": k, **v, "references": sum(1 for r in refs if r["footage"] == k)} for k, v in FOOTAGE_TYPES.items()],
+        "footage_types": _footage_types(refs),
         "styles": styles, "references": refs,
     }
+
+
+def only(doc: dict, platform: str | None, ids=None) -> dict:
+    """The same document made from the clips of one platform, and from `ids` when given: every count, step and proof is
+    theirs alone. None: all clips.
+    The document does not keep the clips it left out, so their counts are not in `stats`."""
+    if platform is None and ids is None:
+        return doc
+    refs = [r for r in doc.get("references") or [] if platform in (None, r.get("platform")) and (ids is None or r["id"] in ids)]
+    groups: dict[tuple, list[dict]] = {}
+    for r in refs:
+        groups.setdefault((r["footage"], r["edit"]["pace"], CAPTION_FAMILY[r["edit"]["seen"]["caption_style"]]), []).append(r)
+    styles = _styles(groups)
+    return {**doc, "stats": {"references": len(refs), "styles": len(styles)}, "footage_types": _footage_types(refs),
+            "references": refs, "styles": styles}
 
 
 def _words(text) -> set[str]:

@@ -243,7 +243,11 @@ async function open(job) {
   const fetch = async u => {
     page.asked.push(String(u)); page.pending++;
     try {
-      if (job.server) { const r = await globalThis.fetch(job.server + u); return { ok: r.ok, status: r.status, json: () => r.json() }; }
+      if (job.server) {
+        // the body is read while the request still counts as pending, so settle() does not look before it has arrived
+        const r = await globalThis.fetch(job.server + u), body = await r.text();
+        return { ok: r.ok, status: r.status, json: async () => JSON.parse(body) };
+      }
       const key = Object.keys(job.answers || {}).find(k => String(u).startsWith(k));
       if (!key) throw new TypeError('Failed to fetch');
       const a = Array.isArray(job.answers[key]) ? job.answers[key][page.asked.length - 1] : job.answers[key];

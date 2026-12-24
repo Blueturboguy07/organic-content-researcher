@@ -1,6 +1,7 @@
 """Stage 3. Performance from fetched numbers only. No LLM."""
 import json, math, os, re, statistics
 from . import archetypes, db as D, recency
+from .evidence import is_at_least
 from .providers import apify
 from .util import h, now
 
@@ -140,7 +141,7 @@ def _stored_archetype_views(db, run_id) -> tuple[dict[str, str], dict[tuple[str,
             and not isinstance(v, bool)
             and isinstance(v, (int, float))
         ):
-            buckets.setdefault((row["platform"], akey, arch), []).append((row["id"], float(v)))
+            buckets.setdefault((row["platform"], akey + _basis(v, row["extra"]), arch), []).append((row["id"], float(v)))
     return arch_by_id, buckets
 
 
@@ -217,7 +218,7 @@ def _breakout_metrics(
 def _stored_ig_views_by_author(db, run_id) -> dict[str, list[float]]:
     """Collect stored Instagram video view counts per normalized author up to run_id."""
     q = """
-        SELECT i.id, i.author,
+        SELECT i.id, i.author, i.extra,
                COALESCE(
                    (SELECT s1.views FROM snapshots s1
                     WHERE s1.item_id = i.id AND s1.run_id = ? AND s1.views IS NOT NULL),
@@ -233,8 +234,15 @@ def _stored_ig_views_by_author(db, run_id) -> dict[str, list[float]]:
         akey = _norm_author(row["author"])
         v = row["eff_views"]
         if akey and v is not None and not isinstance(v, bool) and isinstance(v, (int, float)):
-            by_author.setdefault(akey, []).append(v)
+            by_author.setdefault(akey + _basis(v, row["extra"]), []).append(v)
     return by_author
+
+
+def _basis(views, extra) -> str:
+    """Free Instagram counts are lower than paid ones, so the two are never compared with each other (IG5)."""
+    if '"free_views"' not in (extra or ""):
+        return ""
+    return " (free)" if is_at_least(views, json.loads(extra)) else ""
 
 
 def _coerce_reel_for_upsert(reel: dict, fallback_author: str) -> dict | None:
@@ -362,7 +370,7 @@ def videos(db, run_id, *, fetch_ig_baselines: bool = False, ig_baseline_limit: i
                     parts["outlier_basis"] = f"views / median views of {len(others)} other videos of the account ({int(med)})"
         elif r["platform"] == "instagram":
             akey = _norm_author(r["author"])
-            author_vals = ig_views.get(akey, []) if akey else []
+            author_vals = ig_views.get(akey + _basis(v, r["extra"]), []) if akey else []
             outlier, med, bn, basis = _ig_channel_baseline(v, author_vals)
             if outlier is not None:
                 parts["outlier"] = outlier
@@ -408,7 +416,7 @@ def videos(db, run_id, *, fetch_ig_baselines: bool = False, ig_baseline_limit: i
         detected_arch = arch_by_id.get(r["id"]) or _detect_item_archetype(r)
         parts["detected_archetype"] = detected_arch
         akey = _norm_author(r["author"])
-        arch_entries = arch_buckets.get((r["platform"], akey, detected_arch), []) if akey else []
+        arch_entries = arch_buckets.get((r["platform"], akey + _basis(v, r["extra"]), detected_arch), []) if akey else []
         arch_others = [bv for bid, bv in arch_entries if bid != r["id"]]
         arch_baseline_n = None
         arch_baseline_median = None

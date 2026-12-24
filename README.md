@@ -80,6 +80,10 @@ Layer 2 (`why_viral/1`, documented in `docs/WHY_VIRAL.md`) explains *why* a shor
 python3 -m researcher discover --wide      # free: YouTube Shorts across 12 topics
 python3 -m researcher read-formats --limit 400          # a model reads hits and misses, without seeing the views
 python3 -m researcher format-library --build --assign   # shared structures, then one or none for each video
+python3 -m researcher talk-types --limit 100            # a model sorts recent talking videos: camera, product, news
+python3 -m researcher pick --talk-type news --niche ai_tools --json   # recent viral reels of that type, stored data only
+python3 -m researcher sounds <folder>       # take in measured sound of Instagram reels (reels.jsonl, events.jsonl)
+python3 -m researcher instagram            # free: newest reels of the Instagram creators already known, or --accounts a,b
 python3 -m researcher edit-probe --limit 40 # measure cuts, silence and loudness of recent hits
 python3 -m researcher refresh              # writes out/*.json and out/niche-research.html
 python3 -m researcher serve                # http://127.0.0.1:8765/niche-research.html

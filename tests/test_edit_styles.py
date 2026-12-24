@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
 from unittest import mock
 
 if _safe_env.ROOT not in sys.path:
@@ -579,6 +580,51 @@ class MatchEditCommand(unittest.TestCase):
             code, _, err = self.run_cli("notes.txt", "--footage", "interview")
         self.assertNotEqual(code, 0)
         self.assertIn("no video stream", err)
+
+
+class OnlyTheseClips(unittest.TestCase):
+    """ES10 with `ids`: only(doc, platform, ids) is the document of exactly those clips."""
+
+    def test_ES10_only_the_asked_ids_of_the_asked_platform(self):
+        seen = Counter()
+
+        @settings(PURE, max_examples=250)
+        @given(items=CLIPS, data=st.data(), platform=st.sampled_from((None, "tiktok", "instagram", "youtube")))
+        def check(items, data, platform):
+            for i, it in enumerate(items):
+                it["platform"] = data.draw(st.sampled_from(("tiktok", "tiktok", "instagram")), label=f"platform {i}")
+            ids = {it["id"] for it in items if data.draw(st.sampled_from((True, True, True, False)), label="keep " + it["id"])}
+            ids |= data.draw(st.sampled_from((set(), {"nobody"})), label="unknown")
+            doc = build(items)
+            before = copy.deepcopy(doc)
+            got = E.only(doc, platform, ids=ids)
+            self.assertEqual(doc, before, "the document that was given stays as it was")
+            want = {r["id"] for r in doc["references"] if r["id"] in ids and platform in (None, r["platform"])}
+            self.assertEqual(sorted(r["id"] for r in got["references"]), sorted(want))
+            alone = build([it for it in items if it["id"] in ids and platform in (None, it["platform"])])
+            self.assertEqual(got["styles"], alone["styles"])
+            self.assertEqual(got["footage_types"], alone["footage_types"])
+            self.assertEqual(got["stats"], {k: alone["stats"][k] for k in ("references", "styles")})
+            left = [r for r in doc["references"] if r["id"] not in want]
+            seen["some kept"] += bool(want)
+            seen["some left out by id"] += any(r["id"] not in ids for r in left)
+            seen["asked but on another platform"] += any(r["id"] in ids for r in left)
+            seen["a style is left"] += bool(got["styles"])
+            seen["the styles changed"] += got["styles"] != doc["styles"]
+
+        check()
+        for case, least in (("some kept", 30), ("some left out by id", 20), ("asked but on another platform", 10),
+                            ("a style is left", 30), ("the styles changed", 20)):
+            self.assertGreaterEqual(seen[case], least, (case, seen))
+
+    def test_ES10_no_id_at_all_leaves_nothing(self):
+        doc = build([clip("a", "ana"), clip("b", "ben")])
+        for nothing in ([], set()):
+            got = E.only(doc, None, ids=nothing)
+            self.assertEqual((got["references"], got["styles"]), ([], []))
+        self.assertEqual(E.only(doc, None), doc)
+        one = E.only(doc, "tiktok", ids=["a"])
+        self.assertEqual([(s["creator_count"], s["proven"]) for s in one["styles"]], [(1, False)])
 
 
 if __name__ == "__main__":

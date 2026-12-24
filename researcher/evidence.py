@@ -40,6 +40,20 @@ def is_measured(it, now_ts, max_age_days) -> bool:
             and recency.is_recent(it.get("published_at"), now_ts, max_age_days))
 
 
+AT_LEAST_RANGE = 4  # a free Instagram count was a quarter or more of the plays (docs/INVARIANTS.md, IG4)
+
+
+def is_at_least(views, extra) -> bool:
+    """Whether this count came from a free Instagram page, which shows fewer views than there were plays."""
+    return views is not None and isinstance(extra, dict) and extra.get("free_views") == views
+
+
+def hit_unknown(it, min_views) -> bool:
+    """An "at least" count below the hit line, but so near that the real number can be above it. Neither a hit nor a miss."""
+    v = it.get("views")
+    return is_at_least(v, it.get("extra")) and v < min_views <= AT_LEAST_RANGE * v
+
+
 def fair_sample(items, now_ts, *, max_age_days=recency.HARD_MAX_AGE_DAYS, per_creator=PER_CREATOR) -> set[str]:
     """Ids of the videos that hit rates are counted on: up to `per_creator` recent measured videos of each creator, chosen by hash.
     The window here is always the widest one, so a video does not enter or leave the sample when the page shows fewer days."""

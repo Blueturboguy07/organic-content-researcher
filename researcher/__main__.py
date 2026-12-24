@@ -405,6 +405,15 @@ def main():
     if cmd == "discover":
         from . import discover
         return discover.cli(sys.argv[2:])
+    if cmd == "instagram":
+        from . import instagram_feed
+        return instagram_feed.cli(sys.argv[2:])
+    if cmd in ("pick", "talk-types"):
+        from . import talk_types
+        return (talk_types.pick_cli if cmd == "pick" else talk_types.label_cli)(sys.argv[2:])
+    if cmd == "sounds":
+        from . import sound_habits
+        return sound_habits.cli(sys.argv[2:])
     if cmd == "edit-probe":
         from . import edit_probe
         return edit_probe.cli(sys.argv[2:])
@@ -456,7 +465,7 @@ def main():
         for c in res["checks"]:
             print(("PASS  " if c["pass"] else "FAIL  ") + c["check"] + ": " + c["detail"][:300])
         return 0 if res["pass"] else 1
-    print("usage: python3 -m researcher [run|niche|discover|why-viral|pack|formats|read-formats|format-library|edit-probe|edit-styles|match-edit|refresh|mcp|improve|account-diff|brief|ig-ingest|serve|signin|apps|status|verify]")
+    print("usage: python3 -m researcher [run|niche|discover|instagram|talk-types|pick|sounds|why-viral|pack|formats|read-formats|format-library|edit-probe|edit-styles|match-edit|refresh|mcp|improve|account-diff|brief|ig-ingest|serve|signin|apps|status|verify]")
     return 2
 
 
