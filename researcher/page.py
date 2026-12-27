@@ -7,7 +7,7 @@ CSS = r"""
 :root{--bg:#f6f5f1;--card:#fff;--ink:#17181a;--mut:#6a6d73;--line:#e3e1da;--acc:#d9480f;--ok:#2b8a3e;--bad:#c92a2a;--chip:#f0eee7}
 @media(prefers-color-scheme:dark){:root{--bg:#121315;--card:#1b1d20;--ink:#eceae4;--mut:#9a9da3;--line:#2c2f33;--acc:#ff922b;--chip:#25282c}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
-a{color:inherit}header{padding:22px 28px 0;max-width:1240px;margin:auto;position:relative}h1{padding-right:44px}#bug{position:absolute;top:16px;right:16px}
+a{color:inherit}header{padding:22px 28px 0;max-width:1240px;margin:auto}h1{padding-right:44px}#bug{position:absolute;top:16px;right:16px}
 h1{font-size:30px;margin:0;letter-spacing:-.02em}h1 span{color:var(--acc)}
 .sub{color:var(--mut);margin:6px 0 14px;font-size:13.5px}
 nav{display:flex;gap:6px;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);padding:10px 28px;max-width:1240px;margin:auto;z-index:5;border-bottom:1px solid var(--line)}
