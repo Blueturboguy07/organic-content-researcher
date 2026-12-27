@@ -1,0 +1,20 @@
+name: bug-look
+on: { push: { branches: [ci/bug-button] } }
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python3 -m unittest discover tests
+      - run: |
+          pip install -q pillow
+          cd ci && npm init -y >/dev/null && npm i -q playwright@1 && mkdir -p out
+          REPO=$GITHUB_WORKSPACE PUBLIK_ORIGIN=http://127.0.0.1:8820 timeout 600 python3 ocr-server.py > server.log 2>&1 &
+          sleep 3
+          set +e; REPO=$GITHUB_WORKSPACE node ocr.mjs; code=$?; python3 sheet.py; exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: look, path: ci/out, retention-days: 3 }
