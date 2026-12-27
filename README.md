@@ -15,6 +15,8 @@ python3 -m researcher status  # last runs and the number of passes in a row
 python3 -m unittest discover tests
 ```
 
+The bug button at the top right of both pages opens "Report a Bug". The report goes to the people who build the app. It holds only what the page shows: your text, your screenshots, your email if you give one, and the lines under "Also sent". The server on this computer adds the publik key of this app.
+
 The page at `http://localhost:8765/` has 4 steps:
 
 1. Sign in with publik.

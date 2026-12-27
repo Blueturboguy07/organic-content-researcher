@@ -1,6 +1,6 @@
 """The local app: a setup page (sign in, apps, GitHub repos, run) and the Hot now page. Listens on this computer only."""
 import functools, http.server, json, os, shutil, subprocess, sys, threading, time
-from . import account, db as D, publik
+from . import account, bugreport, db as D, publik
 from .collectors import apps as A
 from .util import ROOT, config, log
 
@@ -119,6 +119,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         if not self._local() or self.headers.get("x-ocr") != "1":
             return self._json(403, {"error": "local only"})
+        if self.path == "/publik-report":
+            n = int(self.headers.get("content-length") or 0)
+            if not 0 < n <= bugreport.LIMIT:
+                return self._json(413, {"ok": False, "error": "The report is too large. Remove a screenshot."})
+            raw = bugreport.forward(self.rfile.read(n), self.headers.get("content-type", ""))
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            return self.wfile.write(raw)
         try:
             n = int(self.headers.get("content-length") or 0)
             body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
@@ -156,7 +166,7 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name
 :root{--bg:#f6f5f1;--card:#fff;--ink:#16181d;--mut:#6a6f7a;--line:#e3e1da;--acc:#1f4fd8;--ok:#177245;--bad:#b3261e}
 @media(prefers-color-scheme:dark){:root{--bg:#111317;--card:#1a1d23;--ink:#eceef2;--mut:#9aa1ad;--line:#2b2f38;--acc:#7da2ff;--ok:#5fcf95;--bad:#ff8a80}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main{max-width:860px;margin:0 auto;padding:28px 18px 80px}h1{font-size:26px;margin:0 0 4px}h2{font-size:17px;margin:0 0 4px}
+main{max-width:860px;margin:0 auto;padding:28px 18px 80px}h1{font-size:26px;margin:0 0 4px;padding-right:44px}#bug{position:absolute;top:16px;right:16px}h2{font-size:17px;margin:0 0 4px}
 .sub{color:var(--mut);margin:0 0 20px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin:0 0 16px}
 .note{color:var(--mut);font-size:13px;margin:2px 0 12px}button,.btn{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-block}
 button.pri,.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}@media(prefers-color-scheme:dark){button.pri,.btn.pri{color:#0b1020}}button:disabled{opacity:.5;cursor:default}
@@ -165,14 +175,14 @@ button.pri,.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}@me
 .ok{color:var(--ok)}.bad{color:var(--bad)}input[type=text]{font:inherit;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:min(340px,100%)}
 pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px;overflow:auto;max-height:240px;margin:12px 0 0}
 .scroll{max-height:330px;overflow:auto}#msg{position:sticky;top:8px;z-index:2}
-</style><script src="https://publikhq.com/embed.js" async></script></head><body><main>
+</style><script src="https://publikhq.com/embed.js" async></script></head><body><span id="bug"></span><main>
 <h1>Organic content researcher</h1><p class="sub">Real short-video formats and real news for your apps. Each number comes from a fetch.</p>
 <div id="msg"></div><div id="root"><div class="card">Loading…</div></div>
 </main><script>
 let S=null,busy='';const $=s=>document.querySelector(s);
 const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function say(t,bad){$('#msg').innerHTML=t?`<div class="card ${bad?'bad':''}">${E(t)}</div>`:''}
-async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'content-type':'application/json','x-ocr':'1'},body:JSON.stringify(body)}:{});const d=await r.json().catch(()=>({error:'bad answer'}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
+async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'content-type':'application/json','x-ocr':'1'},body:JSON.stringify(body)}:{});const d=await r.json().catch(()=>({error:'bad answer'}));if(!r.ok)PublikReport.note(`${path.split('?')[0]} answered HTTP ${r.status}`);if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 async function load(fresh){try{S=await api('/api/state'+(fresh?'?fresh=1':''));if(S.note)say(S.note);draw()}catch(e){say('This page could not read its state: '+e.message,1)}}
 async function act(name,path,body,done){busy=name;draw();try{await api(path,body);say(done||'');await load(1)}catch(e){say(e.message,1)}busy='';draw()}
 async function signIn(){if(!S.who.embed_url||!window.Publik){say(S.who.error||'The sign-in could not open. Reload the page.',1);return}try{await Publik.signIn({embedUrl:S.who.embed_url})}catch(e){}await load(1)}
@@ -199,5 +209,5 @@ function draw(){if(!S)return;const keep=$('#repo')?.value;$('#root').innerHTML=(
 async function tick(){if(!S)return;try{const d=await api('/api/log');const p=$('#log');if(p&&(d.running||d.lines.length)){p.hidden=false;p.textContent=d.lines.join('\n');p.scrollTop=p.scrollHeight}
  if(S.run.running&&!d.running)await load(1)}catch(e){}}
 setInterval(tick,4000);load();
-</script></body></html>
-"""
+</script>__REPORT__<script>bugPage('setup')</script></body></html>
+""".replace("__REPORT__", bugreport.script())
