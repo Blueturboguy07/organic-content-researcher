@@ -1,24 +1,22 @@
-"""Instagram reels and TikTok videos for the hashtags of each app, through publik API (POST /social).
-This is the paid source: publik charges per result. The numbers are the ones the platform shows. No LLM."""
-import calendar, json, time
-from concurrent.futures import ThreadPoolExecutor
-from .. import account, llm, publik
-from ..util import config, now
+"""Paid Instagram reels and TikTok videos for hashtags, through a search provider, cache and spend ledger. No LLM."""
+import os
+from .. import db as D, search_cache, spend
+from ..providers import get_provider
+from ..util import ROOT, config, now
 
-PRICE_USD = {"instagram": 0.005, "tiktok": 0.01}  # per result; TikTok uses recent=true (last month, most liked). The real charge comes back with each answer.
-
-
-def _epoch(iso):
-    try:
-        return calendar.timegm(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S"))
-    except (TypeError, ValueError):
-        return None
+PRICE_USD = {"instagram": 0.005, "tiktok": 0.01}
+LEDGER_PATH = os.path.join(ROOT, "out", "spend_ledger.jsonl")
 
 
-def jobs(slugs):
+def jobs(slugs, provider=None):
     """One (platform, hashtag) search for each app in turn, so a small budget still covers every app."""
     cfg = config()
     s = cfg["social"]
+    if provider is None:
+        try:
+            provider = get_provider()
+        except (RuntimeError, ValueError):
+            provider = None
     rounds = []
     for n in range(max(s["instagram_hashtags_per_app"], s["tiktok_hashtags_per_app"])):
         for slug in slugs:
@@ -31,58 +29,105 @@ def jobs(slugs):
     merged = {}
     for platform, tag, slug in rounds:
         merged.setdefault((platform, tag), []).append(slug)
-    todo, spend = [], 0.0
+    cap_micros = round(s["max_usd_per_run"] * 1_000_000)
+    todo, spent, wanted = [], 0, 0
     for (p, t), ns in merged.items():  # in round order, until the spend limit
-        cost = s["limit"] * PRICE_USD[p]
-        if spend + cost > s["max_usd_per_run"] + 1e-9:
+        if provider is not None:
+            if p not in provider.platforms:
+                continue
+            cost = provider.max_cost_micros(p, s["limit"])
+        else:
+            cost = round(s["limit"] * PRICE_USD[p] * 1_000_000)
+        wanted += 1
+        if spent + cost > cap_micros:
             continue
-        spend += cost
+        spent += cost
         todo.append((p, t, sorted(set(ns))))
-    return todo, len(merged)
+    return todo, wanted
+
+
+def search_one(db, provider, ledger, platform, tag, limit, niches, ttl):
+    """Check cache first; on miss, run a paid search under the ledger and cache the result.
+    Returns (items, from_cache, charge_micros). Cached items carry fetched_at and keep their ids unchanged."""
+    niches_list = list(niches or [])
+    hit = search_cache.get(db, platform, tag, limit, ttl, now())
+    if hit is not None:
+        cached_items, cached_at = hit
+        out = []
+        for it in cached_items[:limit]:
+            copy = dict(it)
+            if copy.get("fetched_at") is None:
+                copy["fetched_at"] = cached_at
+            copy["niches"] = list(niches_list)
+            out.append(copy)
+        return out, True, 0
+
+    max_micros = provider.max_cost_micros(platform, limit)
+    charged = [0]
+
+    def _run(**kw):
+        res, c = provider.search(platform, tag, limit, **kw)
+        charged[0] = c
+        return res, c
+
+    note = f"{provider.name}:{platform}:{tag}:{limit}"
+    try:
+        raw_items = spend.paid_call(ledger, max_micros, _run, note=note)
+    except spend.NotCharged as ex:
+        floor = ex.floor_micros
+        if not floor or floor <= max_micros:
+            raise
+        # The provider wants a higher charge limit. Reserve that amount first, or stop at the spend limit.
+        raw_items = spend.paid_call(ledger, floor, lambda: _run(authorized_micros=floor), note=note + " (actor minimum)")
+    fetch_t = now()
+    stored = []
+    for it in (raw_items or [])[:limit]:
+        copy = dict(it)
+        if copy.get("fetched_at") is None:
+            copy["fetched_at"] = fetch_t
+        copy["niches"] = []
+        stored.append(copy)
+    search_cache.put(db, platform, tag, limit, stored, fetch_t)
+    out = [dict(it, niches=list(niches_list)) for it in stored]
+    return out, False, charged[0]
 
 
 def collect(slugs):
     s = config()["social"]
     if not s.get("enabled"):
         raise RuntimeError("off in config (social.enabled)")
-    key = account.publik_key()
-    if not key:
-        raise RuntimeError("no publik key: sign in with publik")
-    todo, wanted = jobs(slugs)
+    provider = get_provider()
+    if provider is None:
+        raise RuntimeError("no search provider: set APIFY_TOKEN, SEARCH_API_KEY, or sign in with publik")
+    todo, wanted = jobs(slugs, provider=provider)
     if not todo:
         raise RuntimeError("no hashtags in the app profiles")
-
-    def one(job):
-        platform, tag, niches = job
-        try:
-            st, body = publik._http("POST", f"{account.API}/social", {"platform": platform, "mode": "hashtag", "query": tag, "limit": s["limit"], **({"recent": True} if platform == "tiktok" else {})}, key=key, timeout=260)
-        except OSError as ex:
-            return job, None, f"{platform} #{tag}: not reachable ({ex})"
-        if st != 200:
-            return job, st, f"{platform} #{tag}: HTTP {st} {(body.get('error') or {}).get('message', '')[:120]}"
-        with llm._lock:
-            llm.USAGE.append(("social", "publik-social", int(body.get("charge_micros") or 0), 1))
-        return job, body.get("results") or [], None
-
-    # The first search runs alone: when the line is not available (503) or the balance is short (402), nothing else is asked.
-    first = one(todo[0])
-    if first[2] and first[1] in (401, 402, 403, 503):
-        raise RuntimeError(first[2])
-    with ThreadPoolExecutor(3) as ex:
-        done = [first] + list(ex.map(one, todo[1:]))
+    ledger = spend.Ledger(
+        LEDGER_PATH,
+        round(s["max_usd_total"] * 1_000_000),
+        round(s["max_usd_per_run"] * 1_000_000),
+    )
+    ttl = s["search_ttl_hours"] * 3600
     out, fails = [], []
-    for (platform, tag, niches), results, err in done:
-        if err:
-            fails.append(err)
-            continue
-        for r in results:
-            short = "ig" if platform == "instagram" else "tt"
-            out.append({"id": f"{short}:{r['id']}", "kind": "video", "platform": platform, "url": r["url"],
-                        "title": (r.get("caption") or "")[:120], "text": r.get("caption") or "", "author": r.get("author") or "",
-                        "published_at": _epoch(r.get("published_at")), "duration": r.get("duration_seconds"), "enriched_at": now(),
-                        "extra": {"thumb": r.get("thumbnail_url"), "found_by": f"#{tag} (publik API" + (", last month by likes)" if platform == "tiktok" else ")")}, "niches": niches,
-                        "metrics": {"views": r.get("views"), "likes": r.get("likes"), "comments": r.get("comments"),
-                                    "shares": r.get("shares"), "saves": r.get("saves")}})
+    db = D.connect()
+    try:
+        for i, (platform, tag, niches) in enumerate(todo):
+            try:
+                items, _, _ = search_one(db, provider, ledger, platform, tag, s["limit"], niches, ttl)
+            except spend.SpendLimit as ex:
+                for p2, t2, _ in todo[i:]:
+                    fails.append(f"{p2} #{t2}: spend limit ({ex})")
+                break
+            except spend.NotCharged as ex:
+                if i == 0 and any(f"HTTP {c}" in str(ex) for c in (401, 402, 403, 503)):
+                    raise RuntimeError(str(ex)) from None
+                fails.append(str(ex))
+            except Exception as ex:
+                fails.append(str(ex))
+            else:
+                out.extend(items)
+    finally:
+        db.close()
     if wanted > len(todo):
         fails.append(f"{wanted - len(todo)} searches left out by the spend limit (social.max_usd_per_run)")
     if not out:
