@@ -7,11 +7,12 @@ const PLATFORMS = [[null, 'All', 'videos'], ['instagram', 'Reels', 'instagram'],
 const TOPICS = { ai_tools: 'AI tools', beauty: 'Beauty', business: 'Business', creator: 'Creators', education: 'Study and career', family: 'Family', fitness: 'Fitness', food: 'Food', general: 'General', home: 'Home', money: 'Money', travel: 'Travel', wellness: 'Health and mind' };
 const S = {
   tab: 'ideas', platform: null, topic: null, days: 7, footage: 'talking_head_selfie',
-  status: null, brief: '', ideas: null, need: null, busy: false,
+  status: null, brief: '', ideas: null, need: null, busy: false, planBusy: false,
   biz: null, bizLoaded: false, bizEditing: false, bizBusy: false, bizWarnings: [],
   bizForm: { website: '', instagram: '', tiktok: '', youtube: '' },
 };
 let turn = 0; // a slow answer for a page that was left must not draw over the new page
+let bizSeq = 0; // invalidates any in-flight business pull after Clear
 
 /* Every text goes in as text, never as markup: titles and hooks were written by strangers. */
 function el(tag, props = {}, ...kids) {
@@ -31,7 +32,7 @@ function icon(name) {
   s.setAttribute('aria-hidden', 'true'); u.setAttribute('href', 'icons.svg#' + name); s.append(u); return s;
 }
 const btn = (kind, ic, text, onclick, more = {}) => el('button', { class: 'btn ' + kind, type: 'button', onclick, ...more }, icon(ic), text);
-const short = (n) => typeof n !== 'number' ? '' : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n);
+const short = (n) => typeof n !== 'number' || !Number.isFinite(n) ? '' : n >= 999500 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n);
 const daysOld = (t) => Math.floor((Date.now() / 1000 - t) / 86400);
 const ago = (t) => { const d = daysOld(t); return d < 1 ? 'today' : d + 'd'; };
 let toastTimer;
@@ -115,24 +116,35 @@ async function ensureBiz() {
   } catch (_) {}
   S.bizLoaded = true;
 }
+function bizFormDirty() {
+  const b = S.biz || {};
+  const norm = (v) => (v || '').trim().replace(/^@+/, '');
+  return (S.bizForm.website || '').trim() !== (b.website || '')
+    || norm(S.bizForm.instagram) !== (b.instagram || '')
+    || norm(S.bizForm.tiktok) !== (b.tiktok || '')
+    || norm(S.bizForm.youtube) !== (b.youtube || '');
+}
 const pullBiz = run(async () => {
   if (S.bizBusy) return;
+  const mine = ++bizSeq;
   S.bizBusy = true; S.bizWarnings = []; draw();
   try {
     const r = await invoke('pull_business', S.bizForm);
+    if (mine !== bizSeq) return;
     S.biz = r.profile;
     S.bizWarnings = r.warnings || [];
     syncBizForm(S.biz);
     S.bizEditing = !hasBizContext(S.biz);
     say(hasBizContext(S.biz) ? 'Business context pulled.' : 'Saved handles, but no public details were found.');
   } finally {
-    S.bizBusy = false;
+    if (mine === bizSeq) S.bizBusy = false;
     if (S.tab === 'ideas') draw();
   }
 });
 const clearBiz = run(async () => {
+  bizSeq++;
   await invoke('clear_business');
-  S.biz = null; S.bizWarnings = []; S.bizEditing = true;
+  S.biz = null; S.bizBusy = false; S.bizWarnings = []; S.bizEditing = true;
   S.bizForm = { website: '', instagram: '', tiktok: '', youtube: '' };
   say('Business context cleared.');
   draw();
@@ -264,7 +276,11 @@ const PAGES = {
     const list = await invoke('edits', { footage: S.footage });
     return [el('p', { class: 'lead' }, 'What did you film?'), pick(S.status.footage.map((t) => [t.key, t.label, t.key]), S.footage, (k) => { S.footage = k; }), !list.length ? empty('No edit has a fresh example here.') :
       el('div', { class: 'cards' }, list.map((e) => el('article', { class: 'card' }, strip(e.examples), el('div', { class: 'card-in' }, el('h3', {}, e.label),
-        el('div', { class: 'facts' }, el('span', { class: e.proven ? 'ok' : 'early' }, icon(e.proven ? 'check' : 'flask'), e.proven ? 'Proven' : 'Early sign'), el('span', {}, icon('eye'), short(e.median_views) + ' median'), el('span', {}, icon('users'), e.creators + ' creators'), el('span', {}, icon('clock'), Math.round(e.typical_seconds) + ' s')),
+        el('div', { class: 'facts' },
+          el('span', { class: e.proven ? 'ok' : 'early' }, icon(e.proven ? 'check' : 'flask'), e.proven ? 'Proven' : 'Early sign'),
+          typeof e.median_views === 'number' && el('span', {}, icon('eye'), short(e.median_views) + ' median'),
+          typeof e.creators === 'number' && el('span', {}, icon('users'), e.creators + ' creators'),
+          typeof e.typical_seconds === 'number' && el('span', {}, icon('clock'), Math.round(e.typical_seconds) + ' s')),
         el('ol', {}, e.mechanics.map((m) => el('li', {}, m.step))), el('div', { class: 'row foot' }, btn('sec', 'copy', 'Copy', copy(editText(e))))))))];
   },
   async videos() {
@@ -279,22 +295,41 @@ const PAGES = {
 function needBox(n) {
   const own = btn(n.need === 'plan' ? 'sec' : 'pri', 'key', 'Use my own key', settings);
   return el('div', { class: 'need' }, n.why && el('p', { class: 'hook' }, n.why), Array.isArray(n.features) && el('ul', {}, n.features.map((f) => el('li', {}, String(f)))), el('p', {}, n.message),
-    el('div', { class: 'row' }, n.need === 'plan' && btn('pri', 'card', 'Get a plan', run(async () => { const r = await invoke('get_plan'); S.need = null; draw(); if (r.choice === 'own_key') settings(); })), own));
+    el('div', { class: 'row' }, n.need === 'plan' && btn('pri', 'card', 'Get a plan', run(async () => {
+      if (S.planBusy) return;
+      S.planBusy = true; draw();
+      try {
+        const r = await invoke('get_plan');
+        S.need = null;
+        if (r.choice === 'own_key') settings();
+      } finally { S.planBusy = false; draw(); }
+    }), { disabled: S.planBusy }), own));
 }
 const makeIdeas = run(async () => {
   if (S.busy) return;
+  Object.assign(S, { busy: true, need: null });
   const filled = Object.values(S.bizForm).some((v) => v && v.trim());
-  if (!hasBizContext(S.biz) && filled) {
-    S.bizBusy = true; draw();
-    try {
+  const shouldPull = filled && (!hasBizContext(S.biz) || bizFormDirty());
+  if (shouldPull) S.bizBusy = true;
+  draw();
+  try {
+    if (shouldPull) {
+      const mine = ++bizSeq;
       const pulled = await invoke('pull_business', S.bizForm);
-      S.biz = pulled.profile; S.bizWarnings = pulled.warnings || []; syncBizForm(S.biz);
-      S.bizEditing = !hasBizContext(S.biz);
-    } finally { S.bizBusy = false; }
+      if (mine === bizSeq) {
+        S.biz = pulled.profile; S.bizWarnings = pulled.warnings || []; syncBizForm(S.biz);
+        S.bizEditing = !hasBizContext(S.biz);
+      }
+      S.bizBusy = false;
+      if (S.tab === 'ideas') draw();
+    }
+    const r = await invoke('ideas', { brief: S.brief });
+    if (r.ideas) S.ideas = r.ideas; else S.need = r;
+  } finally {
+    S.bizBusy = false;
+    S.busy = false;
+    if (S.tab === 'ideas') draw();
   }
-  Object.assign(S, { busy: true, need: null }); draw();
-  try { const r = await invoke('ideas', { brief: S.brief }); if (r.ideas) S.ideas = r.ideas; else S.need = r; }
-  finally { S.busy = false; if (S.tab === 'ideas') draw(); }
 });
 const settings = run(async () => {
   const a = await invoke('ai_settings'), publik = a.choice !== 'own_key';

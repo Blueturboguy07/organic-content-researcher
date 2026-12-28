@@ -8,8 +8,8 @@ mod publik;
 use gate::{PageGate, Shown};
 use organic_core::{
     compose_business_context, extract_social_context, extract_website_context, ideas_prompt,
-    link_allowed, may_use_publik, normalize_handle, normalize_website, parse_ideas, replaces,
-    BusinessProfile, Feed, Gate, May, DAY,
+    link_allowed, looks_like_empty_spa, may_use_publik, normalize_handle, normalize_website,
+    parse_ideas, replaces, BusinessProfile, Feed, Gate, May, DAY,
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -27,6 +27,8 @@ struct App {
     unpaid: Mutex<Option<Value>>,
     /// Held during an AI call, so two fast presses cannot pay twice.
     asking: Mutex<()>,
+    /// Held while the plan window is open, so two fast presses cannot open overlapping plan flows.
+    planning: Mutex<()>,
     loading: Mutex<()>,
 }
 
@@ -198,21 +200,33 @@ async fn pull_business(app: AppHandle, website: String, instagram: String, tikto
 
 fn do_pull_business(app: &AppHandle, website: &str, instagram: &str, tiktok: &str, youtube: &str) -> Answer {
     let site_url = normalize_website(website)?;
-    let mut ig = normalize_handle("instagram", instagram)?;
-    let mut tt = normalize_handle("tiktok", tiktok)?;
-    let mut yt = normalize_handle("youtube", youtube)?;
-    if site_url.is_none() && ig.is_none() && tt.is_none() && yt.is_none() {
+    let user_ig = normalize_handle("instagram", instagram)?;
+    let user_tt = normalize_handle("tiktok", tiktok)?;
+    let user_yt = normalize_handle("youtube", youtube)?;
+    if site_url.is_none() && user_ig.is_none() && user_tt.is_none() && user_yt.is_none() {
         return Err("Enter your website or at least one social handle.".into());
     }
+
+    let mut fetch_ig = user_ig.clone();
+    let mut fetch_tt = user_tt.clone();
+    let mut fetch_yt = user_yt.clone();
 
     let mut warnings: Vec<String> = Vec::new();
     let site = if let Some(ref url) = site_url {
         match net::fetch_page(url, None) {
             Ok(html) => {
-                let ctx = extract_website_context(url, &html);
-                if ig.is_none() { ig = ctx.discovered.instagram.clone(); }
-                if tt.is_none() { tt = ctx.discovered.tiktok.clone(); }
-                if yt.is_none() { yt = ctx.discovered.youtube.clone(); }
+                let mut ctx = extract_website_context(url, &html);
+                if looks_like_empty_spa(&ctx, &html) {
+                    if let Some(rendered) = net::fetch_page_rendered(url) {
+                        let rctx = extract_website_context(url, &rendered);
+                        if rctx.excerpt.len() > ctx.excerpt.len() || !rctx.headings.is_empty() || !rctx.description.is_empty() {
+                            ctx = rctx;
+                        }
+                    }
+                }
+                if fetch_ig.is_none() { fetch_ig = ctx.discovered.instagram.clone(); }
+                if fetch_tt.is_none() { fetch_tt = ctx.discovered.tiktok.clone(); }
+                if fetch_yt.is_none() { fetch_yt = ctx.discovered.youtube.clone(); }
                 Some(ctx)
             }
             Err(e) => { warnings.push(format!("Website: {e}")); None }
@@ -222,9 +236,9 @@ fn do_pull_business(app: &AppHandle, website: &str, instagram: &str, tiktok: &st
     };
 
     let targets: Vec<(&'static str, String)> = [
-        ig.as_ref().map(|h| ("instagram", h.clone())),
-        tt.as_ref().map(|h| ("tiktok", h.clone())),
-        yt.as_ref().map(|h| ("youtube", h.clone())),
+        fetch_ig.as_ref().map(|h| ("instagram", h.clone())),
+        fetch_tt.as_ref().map(|h| ("tiktok", h.clone())),
+        fetch_yt.as_ref().map(|h| ("youtube", h.clone())),
     ].into_iter().flatten().collect();
 
     let mut socials = Vec::new();
@@ -256,11 +270,21 @@ fn do_pull_business(app: &AppHandle, website: &str, instagram: &str, tiktok: &st
         }
     });
 
+    // Do not wipe a previously saved business profile when every requested source failed (e.g. offline refresh).
+    if site.is_none() && socials.is_empty() {
+        let msg = if warnings.is_empty() {
+            "Could not pull any public details from those sources.".into()
+        } else {
+            warnings.join(" · ")
+        };
+        return Err(msg);
+    }
+
     let profile = BusinessProfile {
         website: site_url,
-        instagram: ig,
-        tiktok: tt,
-        youtube: yt,
+        instagram: user_ig,
+        tiktok: user_tt,
+        youtube: user_yt,
         site,
         socials,
         updated_at: now(),
@@ -324,7 +348,9 @@ fn make_ideas(app: &AppHandle, brief: &str) -> Answer {
 async fn get_plan(app: AppHandle) -> Answer {
     app.state::<App>().gate.check()?;
     tauri::async_runtime::spawn_blocking(move || {
-        let body = app.state::<App>().unpaid.lock().unwrap().take();
+        let state = app.state::<App>();
+        let Ok(_one) = state.planning.try_lock() else { return Err("The plan page is already open.".into()) };
+        let body = state.unpaid.lock().unwrap().take();
         let (choice, _) = publik::offer_plan(&mut PageGate { app: app.clone() }, body.as_ref());
         Ok(json!({ "choice": choice }))
     }).await.map_err(|e| e.to_string())?
@@ -340,8 +366,13 @@ fn main() {
         .register_uri_scheme_protocol("thumb", |ctx, request| {
             let name = request.uri().path().trim_start_matches('/').replace("%2F", "/").replace("%2f", "/");
             let bytes = with_feed(&ctx.app_handle().state::<App>(), |f| f.thumb(&name).map(<[u8]>::to_vec)).ok().flatten();
-            let code = if bytes.is_some() { 200 } else { 404 };
-            tauri::http::Response::builder().status(code).header("content-type", "image/jpeg").body(bytes.unwrap_or_default()).unwrap()
+            let (code, cache) = if bytes.is_some() { (200, "public, max-age=86400, immutable") } else { (404, "no-store") };
+            tauri::http::Response::builder()
+                .status(code)
+                .header("content-type", "image/jpeg")
+                .header("cache-control", cache)
+                .body(bytes.unwrap_or_default())
+                .unwrap()
         })
         .invoke_handler(tauri::generate_handler![status, formats, edits, videos, refresh, open_link, gate_screen, gate_press, ai_settings, use_publik, use_own_key, get_business, pull_business, clear_business, ideas, get_plan])
         .setup(|app| { start(app.handle().clone()); Ok(()) })

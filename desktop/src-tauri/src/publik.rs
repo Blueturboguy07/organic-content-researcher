@@ -191,7 +191,12 @@ pub fn ensure_signed_in(ui: &mut dyn GateUi) -> (String, Value, Option<String>) 
         let key = c["key"].as_str().unwrap_or_default().to_string();
         let w = match read_wallet(&key) {
             Err(_) => { ask(ui, &gate_screen("unreachable", None, None, None, false), "", None); continue; }
-            Ok((401, _, _)) if env_key.is_none() => { let _ = write_credential(&json!({})); continue; } // a revoked key: provision again
+            Ok((401, _, _)) if env_key.is_none() => {
+                let mut cleared = json!({});
+                if let Some(ch) = c["choice"].as_str() { cleared["choice"] = json!(ch); }
+                let _ = write_credential(&cleared);
+                continue;
+            } // a revoked key: provision again without erasing the user's AI source choice
             Ok((_, None, message)) => { ask(ui, &gate_screen("unreachable", None, None, message, false), "", None); continue; }
             Ok((_, Some(w), _)) => w,
         };

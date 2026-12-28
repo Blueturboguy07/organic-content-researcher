@@ -37,19 +37,25 @@ pub fn ideas_prompt(brief: &str, formats: &[Value]) -> String {
 }
 
 pub fn parse_ideas(reply: &str, formats: &[Value]) -> Result<Vec<Idea>, String> {
-    // Every "{" is tried as a start, so words or a code fence around the JSON do no harm.
-    let doc = reply.match_indices('{').take(50).find_map(|(i, _)| {
-        serde_json::Deserializer::from_str(&reply[i..]).into_iter::<Value>().next()?.ok().filter(|v| v["ideas"].is_array())
-    });
-    let mut out: Vec<Idea> = Vec::new();
-    for raw in doc.iter().flat_map(|d| d["ideas"].as_array().into_iter().flatten()) {
-        let Some(id) = raw["format_id"].as_str() else { continue };
-        if !formats.iter().any(|f| f["format_id"] == id) || out.iter().any(|o| o.format_id == id) { continue; }
-        let shots = raw["shots"].as_array().into_iter().flatten().map(|s| short(s, 300)).filter(|s| !s.is_empty()).take(6).collect();
-        let idea = Idea { format_id: id.into(), title: short(&raw["title"], 120), hook: short(&raw["hook"], 300), shots };
-        if idea.title.is_empty() || idea.hook.is_empty() || idea.shots.is_empty() { continue; }
-        out.push(idea);
-        if out.len() == 3 { break; }
+    // Try every "{" that can begin a JSON object containing `"ideas"` (skipping preamble braces and echoed empty/template blocks).
+    for (i, _) in reply.match_indices('{').take(4_096) {
+        let Some(Ok(doc)) = serde_json::Deserializer::from_str(&reply[i..]).into_iter::<Value>().next() else {
+            continue;
+        };
+        let Some(raw_list) = doc["ideas"].as_array() else { continue };
+        let mut out: Vec<Idea> = Vec::new();
+        for raw in raw_list {
+            let Some(id) = raw["format_id"].as_str() else { continue };
+            if !formats.iter().any(|f| f["format_id"] == id) || out.iter().any(|o| o.format_id == id) { continue; }
+            let shots: Vec<String> = raw["shots"].as_array().into_iter().flatten().map(|s| short(s, 300)).filter(|s| !s.is_empty()).take(6).collect();
+            let idea = Idea { format_id: id.into(), title: short(&raw["title"], 120), hook: short(&raw["hook"], 300), shots };
+            if idea.title.is_empty() || idea.hook.is_empty() || idea.shots.is_empty() { continue; }
+            out.push(idea);
+            if out.len() == 3 { break; }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
     }
-    if out.is_empty() { Err("The AI gave no usable idea. Try again.".into()) } else { Ok(out) }
+    Err("The AI gave no usable idea. Try again.".into())
 }
