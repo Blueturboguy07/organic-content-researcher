@@ -1,6 +1,6 @@
 """The local app: a setup page (sign in, apps, GitHub repos, run) and the Hot now page. Listens on this computer only."""
 import functools, http.server, json, os, re, shutil, subprocess, sys, threading, time, urllib.parse
-from . import account, account_diff, business_brief, db as D, edit_styles, niche_page, publik, recency
+from . import account, account_diff, bugreport, business_brief, db as D, edit_styles, niche_page, publik, recency
 from .collectors import apps as A
 from .util import ROOT, config, log
 
@@ -301,6 +301,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         if not self._local() or self.headers.get("x-ocr") != "1":
             return self._json(403, {"error": "local only"})
+        if self.path == "/publik-report":
+            n = int(self.headers.get("content-length") or 0)
+            if not 0 < n <= bugreport.LIMIT:
+                return self._json(413, {"ok": False, "error": "The report is too large. Remove a screenshot."})
+            raw = bugreport.forward(self.rfile.read(n), self.headers.get("content-type", ""))
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(raw)))
+            self.end_headers()
+            return self.wfile.write(raw)
         try:
             n = int(self.headers.get("content-length") or 0)
             body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
@@ -340,7 +350,7 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name
 :root{--bg:#f6f7fb;--card:#fff;--surf2:#edf0f7;--ink:#151824;--mut:#5d647a;--line:#dfe3ec;--acc:#315cf5;--ok:#15805d;--bad:#c53642}
 @media(prefers-color-scheme:dark){:root{--bg:#0a0c13;--card:#11141e;--surf2:#1a1e2e;--ink:#f3f5fc;--mut:#949cb4;--line:#222738;--acc:#a9b9ff;--ok:#4fd0a0;--bad:#ff8791}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Figtree,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-main{max-width:860px;margin:0 auto;padding:28px 18px 80px}.top-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+main{max-width:860px;margin:0 auto;padding:28px 18px 80px}.top-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-right:44px}#bug{position:absolute;top:16px;right:16px}
 h1{font-size:26px;margin:0 0 4px}h2{font-size:17px;margin:0 0 4px}
 .sub{color:var(--mut);margin:0 0 20px}.card{background:var(--card);border:1px solid var(--line);padding:18px;margin:0 0 16px}
 .note{color:var(--mut);font-size:13px;margin:2px 0 12px}button,.btn{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:6px 12px;cursor:pointer;text-decoration:none;display:inline-block}
@@ -353,7 +363,7 @@ button.pri,.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}@me
 .inline-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
 pre{background:var(--bg);border:1px solid var(--line);padding:10px;font-size:12px;overflow:auto;max-height:240px;margin:12px 0 0}
 .scroll{max-height:330px;overflow:auto}#msg{position:sticky;top:8px;z-index:2}
-</style><script src="https://publikhq.com/embed.js" async></script></head><body><main>
+</style><script src="https://publikhq.com/embed.js" async></script></head><body><span id="bug"></span><main>
 <div class="top-row"><div><h1>Organic content researcher</h1><p class="sub">Real short-video formats and real news for your apps. Each number comes from a fetch.</p></div><a class="btn pri" href="/niche-research.html">Open research page</a></div>
 <div id="msg"></div><div id="root"><div class="card">Loading…</div></div>
 </main><script>
@@ -362,7 +372,7 @@ const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt
 const initOf=s=>String(s||'?').replace(/^@|[^a-zA-Z0-9 ]/g,' ').trim().split(/\s+/).map(w=>w[0]).join('').slice(0,2).toUpperCase()||'AP';
 function logoHtml(icon,label){const ok=icon&&/^https?:\/\//i.test(icon);return `<span class="logo${ok?'':' no-img'}">${ok?`<img src="${E(icon)}" alt="" loading="lazy" onerror="this.parentElement.classList.add('no-img');this.remove()">`:''}<span class="fb">${E(initOf(label))}</span></span>`}
 function say(t,bad){$('#msg').innerHTML=t?`<div class="card ${bad?'bad':''}">${E(t)}</div>`:''}
-async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'content-type':'application/json','x-ocr':'1'},body:JSON.stringify(body)}:{});const d=await r.json().catch(()=>({error:'bad answer'}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
+async function api(path,body){const r=await fetch(path,body?{method:'POST',headers:{'content-type':'application/json','x-ocr':'1'},body:JSON.stringify(body)}:{});const d=await r.json().catch(()=>({error:'bad answer'}));if(!r.ok)PublikReport.note(`${path.split('?')[0]} answered HTTP ${r.status}`);if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
 async function load(fresh){try{S=await api('/api/state'+(fresh?'?fresh=1':''));if(S.note)say(S.note);draw()}catch(e){say('This page could not read its state: '+e.message,1)}}
 async function act(name,path,body,done){busy=name;draw();try{await api(path,body);say(done||'');await load(1)}catch(e){say(e.message,1)}busy='';draw()}
 async function signIn(){if(!S.who.embed_url||!window.Publik){say(S.who.error||'The sign-in could not open. Reload the page.',1);return}try{await Publik.signIn({embedUrl:S.who.embed_url})}catch(e){}await load(1)}
@@ -402,5 +412,5 @@ function draw(){if(!S)return;const keep=$('#repo')?.value,keepP=$('#prompt')?.va
 async function tick(){if(!S)return;try{const d=await api('/api/log');const p=$('#log');if(p&&(d.running||d.lines.length)){p.hidden=false;p.textContent=d.lines.join('\n');p.scrollTop=p.scrollHeight}
  if(S.run.running&&!d.running)await load(1)}catch(e){}}
 setInterval(tick,4000);load();
-</script></body></html>
-"""
+</script>__REPORT__<script>bugPage('setup')</script></body></html>
+""".replace("__REPORT__", bugreport.script())

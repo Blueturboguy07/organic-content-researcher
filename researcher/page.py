@@ -1,12 +1,13 @@
 """Stage 8. Build out/hot-now.html from out/report.json. One file, no network needed to open it. No LLM."""
 import hashlib, json, os
+from . import bugreport
 from .report import OUT
 
 CSS = r"""
 :root{--bg:#f6f5f1;--card:#fff;--ink:#17181a;--mut:#6a6d73;--line:#e3e1da;--acc:#d9480f;--ok:#2b8a3e;--bad:#c92a2a;--chip:#f0eee7}
 @media(prefers-color-scheme:dark){:root{--bg:#121315;--card:#1b1d20;--ink:#eceae4;--mut:#9a9da3;--line:#2c2f33;--acc:#ff922b;--chip:#25282c}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
-a{color:inherit}header{padding:22px 28px 0;max-width:1240px;margin:auto}
+a{color:inherit}header{padding:22px 28px 0;max-width:1240px;margin:auto}h1{padding-right:44px}#bug{position:absolute;top:16px;right:16px}
 h1{font-size:30px;margin:0;letter-spacing:-.02em}h1 span{color:var(--acc)}
 .sub{color:var(--mut);margin:6px 0 14px;font-size:13.5px}
 nav{display:flex;gap:6px;flex-wrap:wrap;position:sticky;top:0;background:var(--bg);padding:10px 28px;max-width:1240px;margin:auto;z-index:5;border-bottom:1px solid var(--line)}
@@ -107,7 +108,7 @@ const TABS=[...R.apps.map(a=>[a.slug,a.name,()=>listTab(a.slug),R.lists[a.slug].
  <h2>Verify result</h2><div id="ver" class="note">Run <code>python3 -m researcher verify</code>. The result is in out/verify.json.</div>`,'']];
 let K;function setP(p){P=p;document.querySelectorAll('#pf button').forEach(b=>b.classList.toggle('on',b.dataset.p===p));show(K)}
 $('#pf').innerHTML='Platform: '+[['all','All platforms']].concat(R.platforms.map(p=>[p,PF[p]])).map(([p,l])=>`<button data-p="${p}" class="${p==='all'?'on':''}" ${p!=='all'&&!Object.values(R.formats).some(f=>f.platforms[p].perf!=null)?'disabled title="No scored format on this platform in this run"':''} onclick="setP('${p}')">${l}${p==='all'?'':' · '+R.platform_supply[p]+' videos scored'}</button>`).join('')+`<span title="${E(R.platform_note)}" style="cursor:help;text-decoration:underline dotted">How the platform score works</span>`;
-function show(k){K=k;location.hash=k;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.k===k));$('main').innerHTML=TABS.find(t=>t[0]===k)[2]();window.scrollTo(0,0)}
+function show(k){K=k;bugPage(['public','all','news','src'].includes(k)?k:'app');location.hash=k;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.k===k));$('main').innerHTML=TABS.find(t=>t[0]===k)[2]();window.scrollTo(0,0)}
 $('nav').innerHTML=TABS.map(t=>`<button data-k="${t[0]}" onclick="show('${t[0]}')">${E(t[1])}<small>${t[3]}</small></button>`).join('');
 $('#sub').textContent=`Run ${R.run.id} · built ${T(R.run.built_at)} · ${R.counts.items_in_store} real items fetched · ${R.counts.videos_scored} videos scored · ${Object.keys(R.formats).length} formats · ${R.sources.filter(s=>s.ok).length} of ${R.sources.length} sources passed`;
 show(TABS.some(t=>t[0]===location.hash.slice(1))?location.hash.slice(1):TABS[0][0]);
@@ -121,9 +122,9 @@ def build():
     digest = hashlib.sha256(raw.encode("utf8")).hexdigest()
     html = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             f"<meta name=\"report-sha256\" content=\"{digest}\"><title>Hot now</title><style>{CSS}</style></head><body>"
-            "<header><h1>Hot <span>now</span></h1><div class=\"sub\" id=\"sub\"></div></header><div id=pf></div><nav></nav><main></main>"
+            "<header><span id=\"bug\"></span><h1>Hot <span>now</span></h1><div class=\"sub\" id=\"sub\"></div></header><div id=pf></div><nav></nav><main></main>"
             "<dialog id=\"dlg\" onclick=\"if(event.target===this)shut()\"></dialog>"
-            f"<script type=\"application/json\" id=\"data\">{data}</script><script>{JS}</script></body></html>")
+            f"<script type=\"application/json\" id=\"data\">{data}</script>{bugreport.script()}<script>{JS}</script></body></html>")
     path = os.path.join(OUT, "hot-now.html")
     with open(path, "w", encoding="utf8") as f:
         f.write(html)
