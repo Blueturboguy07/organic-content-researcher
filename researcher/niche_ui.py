@@ -333,6 +333,41 @@ svg{width:16px;height:16px;flex:none;display:block;fill:none;stroke:currentColor
 .btn-open{width:100%;min-height:48px;font-size:16px;font-weight:700}
 .quote{border-left:2px solid var(--blue);padding-left:12px}
 
+/* Search more & refine */
+.refine-bar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;margin-bottom:14px;padding:10px;background:var(--surface);border:1px solid var(--line)}
+.refine-bar .fld .inp{padding-left:34px}
+.sm-trigger{height:32px;padding:0 12px;font-size:13px}
+.sm-head{display:grid;gap:4px}
+.sm-head p{color:var(--mut);font-size:13px}
+.sm-ta{min-height:68px;height:auto;padding:10px 12px;resize:vertical;line-height:1.45}
+.sm-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.sm-box{display:grid;gap:10px;padding:14px;background:var(--bg);border:1px solid var(--line)}
+.sm-strip{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;background:var(--surface-2);border:1px solid var(--line);font-size:13px;color:var(--ink-2)}
+.sm-strip > span{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.sm-strip.ok > span svg{color:var(--ok)}
+.sm-note{font-size:13px;color:var(--mut)}
+.sm-msg{padding:10px 12px;border:1px solid var(--line-strong);background:var(--surface-2);font-size:13px;color:var(--ink)}
+.sm-msg.bad{border-color:var(--bad);color:var(--bad)}
+.sm-msg.ok{border-color:var(--ok);color:var(--ok)}
+.sm-list{display:grid;border:1px solid var(--line);background:var(--surface);max-height:280px;overflow:auto}
+.sm-row{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-top:1px solid var(--line)}
+.sm-row:first-child{border-top:0}
+.sm-chk{margin-top:8px;width:15px;height:15px;accent-color:var(--blue);cursor:pointer;flex:none}
+.app-logo{position:relative;flex:0 0 32px;width:32px;height:32px;border:1px solid var(--line);background:var(--surface-2);display:grid;place-items:center;overflow:hidden;font-size:11px;font-weight:750;color:var(--ink);letter-spacing:.03em;text-transform:uppercase}
+.app-logo img{width:100%;height:100%;object-fit:cover;display:block}
+.app-logo .app-fb{display:none}
+.app-logo.no-img .app-fb{display:grid;place-items:center}
+.sm-grow{flex:1;min-width:0;display:grid;gap:3px}
+.sm-name{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:14px;font-weight:700;color:var(--ink)}
+.sm-desc{font-size:12px;color:var(--mut);overflow-wrap:anywhere}
+.sm-row-acts{display:flex;gap:6px;flex:none;align-items:center}
+.sm-row-acts .btn{height:30px;padding:0 9px;font-size:12px}
+.sm-gh{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}
+.sm-log{background:var(--bg);border:1px solid var(--line);padding:10px 12px;font-size:12px;line-height:1.45;color:var(--ink-2);max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.sm-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line)}
+.q-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:1px solid var(--blue);background:var(--surface-2);color:var(--blue-ink);font-size:12px;font-weight:650;max-width:220px}
+.q-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 @media (max-width:1240px){
   .top{flex-wrap:wrap;padding:0 16px}
   .jobs{min-height:52px}
@@ -364,6 +399,9 @@ svg{width:16px;height:16px;flex:none;display:block;fill:none;stroke:currentColor
   .seg .btn{padding:0 7px}
   .pick label{width:31px}
   .bar .count{display:none}
+  .refine-bar{grid-template-columns:1fr 1fr}
+  .refine-bar .fld{grid-column:1 / -1}
+  .sm-trigger span{display:none}
   .wrap{padding:8px 12px 40px}
   .hero .strip{padding:12px;gap:8px}
   .hero .f-in{padding:16px}
@@ -398,13 +436,18 @@ PAGE = r"""<!doctype html>
   <nav class="jobs" id="jobs" aria-label="What do you need"></nav>
   <div class="bar" id="bar"></div>
   <div class="tools">
+    <button type="button" class="btn btn-pri sm-trigger" id="btn-search-more" data-act="search-more">__SEARCH__<span>Search more</span></button>
     <a class="btn btn-ghost icon" id="hot-now" href="/hot-now.html" title="Hot now" aria-label="Hot now" hidden>__HOT__</a>
     <button type="button" class="btn btn-ghost icon" id="btn-theme" data-act="theme"><svg viewBox="0 0 24 24"></svg></button>
-    <a class="btn btn-ghost icon" href="/setup" title="Setup" aria-label="Setup">__SETUP__</a>
   </div>
 </header>
 <main class="wrap">
   <h1 class="sr" id="page-title"></h1>
+  <form class="refine-bar" id="refine-form" role="search" aria-label="Refine search or search more">
+    <div class="fld">__SEARCH__<label class="sr" for="q-refine">Refine search or enter a topic to search more</label><input class="inp" id="q-refine" name="q" maxlength="240" autocomplete="off" placeholder="Refine search or describe a topic, app, or GitHub repo to search more..."></div>
+    <button type="submit" class="btn btn-sec" id="btn-refine">__FILTER__<span>Refine</span></button>
+    <button type="button" class="btn btn-pri" id="btn-open-search" data-act="search-more">__PLUS__<span>Search more</span></button>
+  </form>
   <div class="topics" id="topics" role="group" aria-label="Topic"></div>
   <div id="intake"></div>
   <section id="results" aria-live="polite"></section>
@@ -416,7 +459,7 @@ const DATA = __DATA__;
 __JS__
 </script>
 </body>
-</html>""".replace("__HOT__", _svg("hot")).replace("__SETUP__", _svg("setup"))
+</html>""".replace("__HOT__", _svg("hot")).replace("__SEARCH__", _svg("search")).replace("__FILTER__", _svg("filter")).replace("__PLUS__", _svg("plus"))
 
 JS = r"""
 const $ = id => document.getElementById(id);
@@ -439,11 +482,12 @@ const VIEWS = {
   edit: { name: 'Edit Style', small: 'I already have footage', title: 'How to edit your footage' },
   videos: { name: 'Recent Videos', small: 'Browse everything', title: 'Recent videos' },
 };
-const DEFAULTS = { days: DATA.default_days, topic: 'all', plat: 'all', crowd: 'all', arch: 'all', mode: 'all', sort: 'best' };
+const DEFAULTS = { days: DATA.default_days, topic: 'all', plat: 'all', crowd: 'all', arch: 'all', mode: 'all', sort: 'best', query: '' };
 const state = { view: 'film', ...DEFAULTS, footage: null, about: '', seconds: '', speech: '', match: null, req: 0, lead: null, sent: '' };
 let trail = [], opener = null;
 /* True while the browser holds an entry for a panel that was closed on the page itself. */
 let spare = Boolean(history.state && history.state.panel);
+const sm = { data: null, loading: false, busy: '', msg: '', bad: false, ok: false, prompt: '', ghQ: '', ghRes: [], ghBusy: false, ghErr: '', log: [], running: false, done: false, poll: 0 };
 
 /* Data */
 function epoch(v) {
@@ -518,6 +562,27 @@ const topicName = k => DATA.topics[k] || k;
 const isCross = m => m.includes('cross') || m.includes('hybrid') || m === 'both' || m.includes('niche');
 const isSeries = m => m.includes('single') || m.includes('hybrid') || m === 'both' || m.includes('series');
 
+function queryTokens() {
+  return String(state.query || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+}
+function textMatches(parts) {
+  const toks = queryTokens();
+  if (!toks.length) return true;
+  const hay = parts.filter(Boolean).join(' ').toLowerCase();
+  return toks.every(t => hay.includes(t));
+}
+function videoMatches(v) {
+  return textMatches([v.title, v.author, v.hook, v.what, topicName(v.topic), v.platform, v.type]);
+}
+function formatMatches(f) {
+  const vs = videosOf(f);
+  return textMatches([f.label, f.hook, f.shoot, f.payoff, f.arch, ...f.beats, ...f.topics.map(topicName), ...vs.map(v => v.title + ' ' + v.author)]);
+}
+function styleMatches(s) {
+  const vs = styleVideos(s);
+  return textMatches([s.label, s.footage_type, ...(s.steps || []), ...(s.mechanics || []).map(m => m.label), ...vs.map(v => v.title + ' ' + v.author)]);
+}
+
 function videosOf(f) {
   const list = f.vids.map(vid).filter(v => fresh(v) && onPlat(v));
   return state.topic === 'all' ? list : list.filter(v => v.topic === state.topic).concat(list.filter(v => v.topic !== state.topic));
@@ -526,7 +591,8 @@ function formats(topic = state.topic) {
   const out = win().formats.filter(f => videosOf(f).length
     && (topic === 'all' || f.topics.includes(topic)) && (state.crowd === 'all' || (f.ev.proven && (f.sat || {}).level === state.crowd))
     && (state.arch === 'all' || f.arch === state.arch)
-    && (state.mode === 'all' || (state.mode === 'cross' ? isCross(f.mode) : isSeries(f.mode))));
+    && (state.mode === 'all' || (state.mode === 'cross' ? isCross(f.mode) : isSeries(f.mode)))
+    && formatMatches(f));
   const by = { best: f => -f.score, views: f => -(f.median || 0), newest: f => Math.min(...videosOf(f).map(ageOf)), crowd: f => (f.sat || {}).score ?? 100 };
   const key = by[state.sort] || by.best;
   return out.sort((a, b) => b.ev.proven - a.ev.proven || (state.sort === 'best' && !a.ev.proven ? a.place - b.place : key(a) - key(b)));
@@ -534,14 +600,14 @@ function formats(topic = state.topic) {
 function videos(topic = state.topic) {
   const seen = new Set(PACKED);
   win().formats.forEach(f => f.vids.forEach(i => seen.add(i)));
-  const out = [...seen].map(vid).filter(v => fresh(v) && onPlat(v) && (topic === 'all' || v.topic === topic) && (state.arch === 'all' || v.type === state.arch));
+  const out = [...seen].map(vid).filter(v => fresh(v) && onPlat(v) && (topic === 'all' || v.topic === topic) && (state.arch === 'all' || v.type === state.arch) && videoMatches(v));
   const by = { best: v => -(v.views || 0), views: v => -(v.views || 0), newest: ageOf, times: v => -(v.times || 0) };
   const key = by[state.sort] || by.best;
   return out.sort((a, b) => key(a) - key(b));
 }
 const styleVideos = s => (s.reference_ids || []).map(vid).filter(v => fresh(v) && onPlat(v));
 function styles(topic = state.topic) {
-  return win().styles.filter(s => styleVideos(s).some(v => topic === 'all' || v.topic === topic));
+  return win().styles.filter(s => styleVideos(s).some(v => topic === 'all' || v.topic === topic) && styleMatches(s));
 }
 
 
@@ -830,8 +896,217 @@ function refocus(spot, inPanel) {
   const e = [].concat(spot || []).reduce((found, s) => found || (inPanel ? $('drawer') : document).querySelector(s), null);
   if (e) e.focus({ preventScroll: !inPanel });
 }
+function smStopPoll() {
+  if (sm.poll) { clearInterval(sm.poll); sm.poll = 0; }
+}
+function smInit(s) {
+  const w = String(s || '?').replace(/^@|[^a-zA-Z0-9 ]/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || 'AP').slice(0, 2)).toUpperCase();
+}
+function smLogo(icon, label) {
+  const u = safeUrl(icon);
+  return '<span class="app-logo' + (u ? '' : ' no-img') + '">' + (u ? '<img src="' + E(u) + '" alt="" loading="lazy">' : '') + '<span class="app-fb" aria-hidden="true">' + E(smInit(label)) + '</span></span>';
+}
+async function smApi(path, body) {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-ocr': '1' }, body: JSON.stringify(body) } : {});
+  const d = await r.json().catch(() => ({ error: 'Bad response from server' }));
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+function smSetMsg(text, kind) {
+  sm.msg = text || ''; sm.bad = kind === 'bad'; sm.ok = kind === 'ok';
+}
+function smSyncInputs() {
+  const p = $('sm-prompt'), g = $('sm-gh-q');
+  if (p) sm.prompt = p.value;
+  if (g) sm.ghQ = g.value;
+}
+function smInDrawer() {
+  const last = trail[trail.length - 1];
+  return $('drawer').classList.contains('open') && last && last.kind === 'search';
+}
+function smAppRow(a) {
+  const src = a.source === 'github' ? 'GitHub' : a.source === 'publik' ? 'Publik' : 'Built in';
+  const tags = '<span class="chip">' + E(src) + '</span>' + (a.installs != null ? '<span class="chip">' + big(a.installs) + ' installs</span>' : '');
+  const rm = a.source !== 'built in' ? '<button type="button" class="btn btn-ghost icon" data-act="sm-remove" data-id="' + E(a.slug) + '" title="Remove ' + E(a.label) + '" aria-label="Remove ' + E(a.label) + '"' + (sm.busy ? ' disabled' : '') + '>' + ICON.trash + '</button>' : '';
+  return '<div class="sm-row"><input type="checkbox" class="sm-chk" data-sm-toggle="' + E(a.slug) + '"' + (a.on ? ' checked' : '') + (sm.busy ? ' disabled' : '') + ' aria-label="Include ' + E(a.label) + ' in full research">'
+    + smLogo(a.icon, a.label)
+    + '<div class="sm-grow"><div class="sm-name"><span>' + E(a.label) + '</span>' + tags + '</div>'
+    + (a.what ? '<p class="sm-desc">' + E(a.what) + '</p>' : '') + '</div>'
+    + '<div class="sm-row-acts"><button type="button" class="btn btn-sec" data-act="sm-filter-app" data-id="' + E(a.label) + '">' + ICON.search + '<span>Refine</span></button>' + rm + '</div></div>';
+}
+function smRepoRow(r) {
+  const tags = (r.language ? '<span class="chip">' + E(r.language) + '</span>' : '') + '<span class="chip">' + big(r.stars) + ' stars</span>';
+  const disabled = sm.busy || r.imported ? ' disabled' : '';
+  return '<div class="sm-row">' + smLogo(r.icon, r.full_name)
+    + '<div class="sm-grow"><div class="sm-name"><span>' + E(r.full_name) + '</span>' + tags + '</div>'
+    + '<p class="sm-desc">' + E(r.description || 'Public GitHub repository') + '</p></div>'
+    + '<div class="sm-row-acts"><button type="button" class="btn btn-sec" data-act="sm-import" data-id="' + E(r.full_name) + '"' + disabled + '>' + (r.imported ? ICON.check : ICON.plus) + '<span>' + (r.imported ? 'Added' : 'Add') + '</span></button></div></div>';
+}
+function smMarkup() {
+  const local = /^https?:$/.test(location.protocol), d = sm.data, who = (d && d.who) || {}, run = (d && d.run) || {};
+  const running = sm.running || Boolean(run.running);
+  let auth = '';
+  if (!local) {
+    auth = '<div class="sm-strip"><span>' + ICON.info + '<span>Instant refine works offline. Run the local app to fetch new videos, manage apps, and search GitHub repos.</span></span></div>';
+  } else if (sm.loading && !d) {
+    auth = '<div class="sm-strip"><span>' + ICON.clock + '<span>Loading your apps and account status...</span></span></div>';
+  } else if (who.signed_in) {
+    auth = '<div class="sm-strip ok"><span>' + ICON.check + '<span>Signed in to publik' + (who.handle ? ' as @' + E(who.handle) : '') + '. YouTube, TikTok and Instagram search enabled.</span></span></div>';
+  } else {
+    auth = '<div class="sm-strip"><span>' + ICON.user + '<span>Free YouTube search works now. Sign in with publik for TikTok, Instagram and your Publik apps.</span></span>'
+      + '<button type="button" class="btn btn-sec" data-act="sm-signin"' + (who.embed_url ? '' : ' disabled') + '>' + ICON.user + '<span>Sign in with publik</span></button></div>';
+  }
+  const msg = sm.msg ? '<div class="sm-msg' + (sm.bad ? ' bad' : sm.ok ? ' ok' : '') + '" role="status">' + E(sm.msg) + '</div>' : '';
+  const promptSec = '<section class="sm-box"><h3>' + ICON.search + 'Search more or refine</h3>'
+    + '<form id="sm-prompt-form"><label class="sr" for="sm-prompt">Describe what to search or refine</label>'
+    + '<textarea class="inp sm-ta" id="sm-prompt" maxlength="240" placeholder="Describe a niche, topic, audience, or product (e.g. AI coding tools, skincare UGC under 20s)...">' + E(sm.prompt) + '</textarea>'
+    + '<div class="sm-actions"><button type="submit" class="btn btn-pri" id="sm-go"' + (!local || running || sm.busy ? ' disabled' : '') + '>' + ICON.search + '<span>' + (running ? 'Searching...' : 'Search & fetch more') + '</span></button>'
+    + '<button type="button" class="btn btn-sec" data-act="apply-refine">' + ICON.filter + '<span>Filter current view</span></button>'
+    + (sm.done ? '<button type="button" class="btn btn-sec" data-act="sm-reload">' + ICON.refresh + '<span>Reload results</span></button>' : '')
+    + '</div></form>' + auth + msg + '</section>';
+  let appsSec = '';
+  if (local && d && Array.isArray(d.apps)) {
+    const onCount = d.apps.filter(a => a.on).length;
+    appsSec = '<section><h3>' + ICON.layers + 'Your apps (' + onCount + ' of ' + E(d.max_apps || 6) + ' on)</h3>'
+      + '<div class="sm-list">' + (d.apps.length ? d.apps.map(smAppRow).join('') : '<div class="sm-row"><p class="sm-note">No apps configured yet.</p></div>') + '</div>'
+      + '<div class="sm-actions"><button type="button" class="btn btn-sec" data-act="sm-run"' + (running || sm.busy || !(who.signed_in || who.own_key) ? ' disabled' : '') + '>' + ICON.refresh + '<span>' + (running ? 'Run in progress...' : 'Run full research') + '</span></button></div></section>';
+  }
+  let ghSec = '';
+  if (local) {
+    const gh = (d && d.github) || {}, connected = (gh.repos || []).slice(0, 12);
+    const list = sm.ghRes.length ? sm.ghRes : (!sm.ghQ ? connected : []);
+    ghSec = '<section><h3>' + ICON.code + 'Search GitHub repos</h3>'
+      + '<form class="sm-gh" id="sm-gh-form"><div class="fld">' + ICON.search + '<label class="sr" for="sm-gh-q">Search public GitHub repositories</label>'
+      + '<input class="inp" id="sm-gh-q" maxlength="160" autocomplete="off" placeholder="Search GitHub repos or type owner/repo..." value="' + E(sm.ghQ) + '"></div>'
+      + '<button type="submit" class="btn btn-sec"' + (sm.ghBusy ? ' disabled' : '') + '>' + ICON.search + '<span>' + (sm.ghBusy ? 'Searching...' : 'Search') + '</span></button></form>'
+      + (sm.ghErr ? '<p class="sm-msg bad">' + E(sm.ghErr) + '</p>' : '')
+      + (list.length ? '<div class="sm-list">' + list.map(smRepoRow).join('') + '</div>' : (sm.ghQ && !sm.ghBusy && !sm.ghErr ? '<p class="sm-note">No public GitHub repos matched "' + E(sm.ghQ) + '".</p>' : '<p class="sm-note">Search any public GitHub repo to add it to Your apps with its logo and README.</p>'))
+      + '</section>';
+  }
+  const logSec = sm.log.length || running ? '<section><h3>' + ICON.clock + 'Live search log</h3><pre class="sm-log" id="sm-log">' + E(sm.log.join('\n') || 'Starting search...') + '</pre></section>' : '';
+  const foot = '<div class="sm-foot"><span class="sm-note">Search more without leaving the page.</span><a class="btn btn-ghost" href="/setup">' + ICON.setup + '<span>Full setup page</span></a></div>';
+  return '<div class="d-in"><div class="sm-head"><h2 class="d-title">Search more</h2><p>Refine what is on screen, fetch a new topic, manage your apps, or search GitHub repos.</p></div>' + promptSec + appsSec + ghSec + logSec + foot + '</div>';
+}
+function drawSearchDrawer(keepFocus) {
+  if (!smInDrawer()) return;
+  const spot = keepFocus ? spotOf(document.activeElement) : null;
+  const d = $('drawer'), top = d.scrollTop;
+  d.innerHTML = smMarkup() + '<div class="d-bar"><button type="button" class="btn btn-ghost icon" data-act="close" title="Close" aria-label="Close">' + ICON.close + '</button></div>';
+  d.scrollTop = top;
+  if (spot) refocus(spot, true);
+}
+async function smPollLog() {
+  if (!/^https?:$/.test(location.protocol) || !smInDrawer()) return smStopPoll();
+  try {
+    const d = await smApi('/api/log');
+    const was = sm.running;
+    sm.running = Boolean(d.running);
+    sm.log = d.lines || [];
+    if (was && !sm.running) {
+      sm.done = true;
+      smSetMsg('Search finished. Click Reload results to view the new videos.', 'ok');
+      smStopPoll();
+      smLoadState(true);
+    }
+    const el = $('sm-log');
+    if (el && sm.running) { el.textContent = sm.log.join('\n') || 'Running...'; el.scrollTop = el.scrollHeight; }
+    else drawSearchDrawer(true);
+  } catch (e) { smStopPoll(); }
+}
+function smStartPoll() {
+  if (sm.poll || !/^https?:$/.test(location.protocol)) return;
+  sm.poll = setInterval(smPollLog, 2500);
+  smPollLog();
+}
+async function smLoadState(fresh) {
+  if (!/^https?:$/.test(location.protocol)) return;
+  sm.loading = true;
+  drawSearchDrawer(true);
+  try {
+    sm.data = await smApi('/api/state' + (fresh ? '?fresh=1' : ''));
+    sm.running = Boolean(sm.data && sm.data.run && sm.data.run.running);
+    if (sm.data && sm.data.note && !sm.msg) smSetMsg(sm.data.note, 'ok');
+    if (sm.running) smStartPoll();
+  } catch (e) {
+    smSetMsg('Could not load local app state: ' + e.message, 'bad');
+  }
+  sm.loading = false;
+  drawSearchDrawer(true);
+}
+function openSearchDrawer() {
+  const q = $('q-refine');
+  if (q && q.value.trim()) sm.prompt = q.value.trim();
+  else if (!sm.prompt && state.query) sm.prompt = state.query;
+  trail = [];
+  paint('Search more', smMarkup(), { kind: 'search', id: 'search-more' });
+  const ta = $('sm-prompt');
+  if (ta) ta.focus({ preventScroll: true });
+  smLoadState(false);
+}
+async function smRunPrompt() {
+  smSyncInputs();
+  const prompt = (sm.prompt || '').trim();
+  if (!prompt) { smSetMsg('Enter a topic, niche, or app to search.', 'bad'); return drawSearchDrawer(true); }
+  sm.busy = 'search'; sm.done = false; smSetMsg('', ''); drawSearchDrawer(true);
+  try {
+    const res = await smApi('/api/search-more', { prompt, days: state.days });
+    sm.running = true;
+    smSetMsg('Searching "' + res.prompt + '" (' + (res.mode === 'free' ? 'free YouTube search' : 'full multi-platform search') + ').', 'ok');
+    smStartPoll();
+  } catch (e) { smSetMsg(e.message, 'bad'); }
+  sm.busy = ''; drawSearchDrawer(true);
+}
+async function smSearchGithub() {
+  smSyncInputs();
+  const q = (sm.ghQ || '').trim();
+  if (!q) { sm.ghRes = []; sm.ghErr = ''; return drawSearchDrawer(true); }
+  sm.ghBusy = true; sm.ghErr = ''; drawSearchDrawer(true);
+  try {
+    const d = await smApi('/api/github-search?q=' + encodeURIComponent(q));
+    sm.ghRes = d.repos || [];
+  } catch (e) { sm.ghErr = e.message; sm.ghRes = []; }
+  sm.ghBusy = false; drawSearchDrawer(true);
+}
+async function smPost(name, path, body, doneText) {
+  smSyncInputs();
+  sm.busy = name; drawSearchDrawer(true);
+  try {
+    await smApi(path, body);
+    if (doneText) smSetMsg(doneText, 'ok');
+    await smLoadState(true);
+    if (sm.ghQ) await smSearchGithub();
+  } catch (e) { smSetMsg(e.message, 'bad'); }
+  sm.busy = ''; drawSearchDrawer(true);
+}
+function loadPublikEmbed() {
+  if (window.Publik) return Promise.resolve(window.Publik);
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.async = true;
+    s.src = 'https://publikhq.com/embed.js';
+    s.onload = () => window.Publik ? resolve(window.Publik) : reject(new Error('Publik sign-in script did not load.'));
+    s.onerror = () => reject(new Error('Could not reach publikhq.com for sign-in.'));
+    document.head.appendChild(s);
+  });
+}
+async function smSignIn() {
+  const w = sm.data && sm.data.who;
+  if (!w || !w.embed_url) { smSetMsg((w && w.error) || 'Sign-in link is unavailable right now.', 'bad'); return drawSearchDrawer(true); }
+  try {
+    const P = await loadPublikEmbed();
+    await P.signIn({ embedUrl: w.embed_url });
+    smSetMsg('Signed in to publik.', 'ok');
+    await smLoadState(true);
+  } catch (e) {
+    smSetMsg(e && e.message ? e.message : 'Sign-in was cancelled.', 'bad');
+    drawSearchDrawer(true);
+  }
+}
+
 function closeDrawer() {
   if (!$('drawer').classList.contains('open')) return;
+  smStopPoll();
   $('drawer').classList.remove('open'); $('backdrop').classList.remove('open'); $('drawer').innerHTML = '';
   trail = []; spare = true;
   refocus(opener);
@@ -869,6 +1144,7 @@ function toolbar(n) {
     + field('mode', 'Who repeats it', [['all', 'Any creator mix'], ['cross', 'Cross-Creator'], ['series', 'Creator Series']]);
   const changed = ['sort', 'arch', 'crowd', 'mode'].some(k => state[k] !== DEFAULTS[k]), was = $('more');
   if (more) h += '<details class="more" id="more"' + (was && was.open ? ' open' : '') + '><summary id="more-open" title="Filters" aria-label="Filters"' + (changed ? ' class="set"' : '') + '>' + ICON.filter + '</summary><div class="panel">' + more + '</div></details>';
+  if (state.query) h += '<span class="q-chip" title="' + E('Refined by: ' + state.query) + '">' + ICON.search + '<span>' + E(state.query) + '</span></span>';
   if (n && filtered()) h += '<button type="button" class="btn btn-ghost icon" data-act="reset" title="Reset" aria-label="Reset">' + ICON.reset + '</button>';
   const reach = DATA.observed[state.days], short = 'Most videos here are from the last ' + Math.round(reach) + ' days';
   if (reach && reach < 0.8 * state.days) h += '<span class="note" title="' + short + '">' + ICON.info + sr(short) + '</span>';
@@ -887,6 +1163,8 @@ function render() {
   if (held) return;
   const spot = spotOf(document.activeElement);
   $('page-title').textContent = VIEWS[state.view].title;
+  const qr = $('q-refine');
+  if (qr && document.activeElement !== qr && qr.value !== state.query) qr.value = state.query;
   const size = { film: t => formats(t).length, edit: t => styles(t).length, videos: t => videos(t).length }[state.view];
   $('jobs').innerHTML = Object.entries(VIEWS).map(([k, x]) => '<button type="button" class="btn btn-ghost' + (state.view === k ? ' on' : '') + '" data-act="view" data-id="' + k + '" aria-current="' + (state.view === k) + '" title="' + x.small + '">' + ICON[k] + '<span>' + x.name + '</span>' + sr(x.small) + '</button>').join('');
   $('topics').innerHTML = [['all', 'All topics']].concat(Object.entries(DATA.topics)).map(([k, name]) => [k, name, size(k)]).filter(r => r[2] || r[0] === state.topic || r[0] === 'all')
@@ -914,6 +1192,12 @@ function setView(v) {
   if (location.hash.slice(1) !== v) history.replaceState(history.state, '', '#' + v);
   render();
 }
+function applyRefineQuery(raw) {
+  state.query = String(raw || '').trim();
+  const qr = $('q-refine');
+  if (qr) qr.value = state.query;
+  render();
+}
 const ACTS = {
   view: id => { closeDrawer(); setView(id); scrollTo(0, 0); },
   topic: id => { state.topic = id; render(); },
@@ -923,11 +1207,21 @@ const ACTS = {
     const keep = state.view === 'edit' && Object.keys(DEFAULTS).some(k => state[k] !== DEFAULTS[k]) && Boolean(state.match || state.footage), days = state.days;
     readAsk(); state.req++;
     Object.assign(state, DEFAULTS, keep ? {} : { footage: null, about: '', seconds: '', speech: '', match: null, sent: '' });
+    const qr = $('q-refine');
+    if (qr) qr.value = '';
     keep && days !== state.days ? runMatch() : render();
   },
   footage: id => { readAsk(); state.footage = state.footage === id ? null : id; state.match = null; state.req++; render(); if (state.footage) runMatch(); },
   format: id => openFormatDrawer(id),
   video: id => openVideoDrawer(id),
+  'search-more': () => openSearchDrawer(),
+  'apply-refine': () => { smSyncInputs(); applyRefineQuery(sm.prompt); closeDrawer(); },
+  'sm-signin': () => smSignIn(),
+  'sm-filter-app': id => { sm.prompt = id || ''; applyRefineQuery(id || ''); closeDrawer(); },
+  'sm-remove': id => smPost('rm', '/api/remove', { slug: id }, 'Removed from Your apps.'),
+  'sm-import': id => smPost('imp', '/api/import', { repo: id }, 'Added ' + id + ' to Your apps.'),
+  'sm-run': () => smPost('run', '/api/run', {}, 'Full research run started.'),
+  'sm-reload': () => location.reload(),
   back: () => { trail.pop(); const p = trail[trail.length - 1]; if (!p) return closeDrawer(); (p.kind === 'video' ? openVideoDrawer : openFormatDrawer)(p.id); refocus(p.used, true); },
   close: () => closeDrawer(),
   'go-edit': id => { closeDrawer(); state.footage = id; state.match = null; setView('edit'); scrollTo(0, 0); runMatch(); },
@@ -957,10 +1251,20 @@ function setTheme(t, keep) {
 document.addEventListener('click', ev => {
   const b = ev.target.closest('[data-act]'), m = $('more');
   if (m && m.open && !ev.target.closest('#more')) { m.open = false; if (ev.target.closest('#results')) return; }
-  if (b) { readAsk(); ACTS[b.dataset.act](b.dataset.id); }
+  if (b && ACTS[b.dataset.act]) { readAsk(); ACTS[b.dataset.act](b.dataset.id); }
 });
-document.addEventListener('change', ev => { const k = ev.target.dataset && ev.target.dataset.key; if (k) { readAsk(); state[k] = ev.target.value; render(); } else if (['q-sec', 'q-talk'].includes(ev.target.id)) ask(); });
-document.addEventListener('submit', ev => { if (ev.target.id === 'ask') { ev.preventDefault(); ask(); } });
+document.addEventListener('change', ev => {
+  const slug = ev.target.dataset && ev.target.dataset.smToggle;
+  if (slug) return smPost('tog', '/api/toggle', { slug, on: Boolean(ev.target.checked) }, '');
+  const k = ev.target.dataset && ev.target.dataset.key;
+  if (k) { readAsk(); state[k] = ev.target.value; render(); } else if (['q-sec', 'q-talk'].includes(ev.target.id)) ask();
+});
+document.addEventListener('submit', ev => {
+  if (ev.target.id === 'ask') { ev.preventDefault(); ask(); }
+  else if (ev.target.id === 'refine-form') { ev.preventDefault(); applyRefineQuery($('q-refine') ? $('q-refine').value : ''); }
+  else if (ev.target.id === 'sm-prompt-form') { ev.preventDefault(); smRunPrompt(); }
+  else if (ev.target.id === 'sm-gh-form') { ev.preventDefault(); smSearchGithub(); }
+});
 function ask() { readAsk(); runMatch(state.about.trim() && state.about !== state.sent); }
 document.addEventListener('keydown', ev => {
   const d = $('drawer'), m = $('more');
@@ -968,7 +1272,7 @@ document.addEventListener('keydown', ev => {
   if (!d.classList.contains('open')) return;
   if (ev.key === 'Escape') return trail.length > 1 ? ACTS.back() : closeDrawer();
   if (ev.key !== 'Tab') return;
-  const f = d.querySelectorAll('a,button:not(:disabled)'), a = f[0], z = f[f.length - 1];
+  const f = d.querySelectorAll('a,button:not(:disabled),input:not(:disabled),textarea:not(:disabled)'), a = f[0], z = f[f.length - 1];
   if (ev.shiftKey && document.activeElement === a) { ev.preventDefault(); z.focus(); }
   else if (!ev.shiftKey && document.activeElement === z) { ev.preventDefault(); a.focus(); }
 });

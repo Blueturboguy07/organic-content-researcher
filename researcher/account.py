@@ -363,6 +363,134 @@ def make_profile(name, line, readme, extra=""):
             "tiktok_accounts": [], "news_queries": clean(d.get("news_queries"), 3), "generated": True, "imported_at": now()}
 
 
+_PUBLIK_ORIGIN = "https://publikhq.com"
+_FEED_LOGOS = {"at": 0.0, "map": {}}
+
+
+def normalize_logo_url(url):
+    """Return a safe http(s) logo URL (resolving /path against publikhq.com), or None."""
+    if not isinstance(url, str):
+        return None
+    u = url.strip()
+    if not u:
+        return None
+    if u.startswith("/") and not u.startswith("//"):
+        u = _PUBLIK_ORIGIN + u
+    if u.startswith(("https://", "http://")):
+        return u
+    return None
+
+
+def github_owner_avatar(repo):
+    """Avatar URL for a GitHub owner/repo string, or None."""
+    full = repo_name(repo or "")
+    if not full:
+        return None
+    owner = full.split("/", 1)[0]
+    return f"https://github.com/{urllib.parse.quote(owner)}.png?size=64"
+
+
+def feed_logo_map(fresh=False):
+    """Cached slug -> logo URL map from the public publik feed. Never raises if offline."""
+    cur = now()
+    if not fresh and _FEED_LOGOS["map"] and cur - _FEED_LOGOS["at"] < 600:
+        return dict(_FEED_LOGOS["map"])
+    try:
+        st, body = http(_PUBLIK_ORIGIN + "/api/feed", timeout=4, retries=0,
+                        headers={"User-Agent": "organic-content-researcher"})
+        if st == 200:
+            data = json.loads(body)
+            out = {}
+            for item in data.get("items") or []:
+                slug = item.get("slug")
+                if not slug:
+                    continue
+                logo = normalize_logo_url(
+                    item.get("iconUrl") or item.get("logoUrl") or item.get("heroImageUrl") or item.get("ownerAvatarUrl")
+                )
+                if logo:
+                    out[slug] = logo
+            _FEED_LOGOS.update(at=cur, map=out)
+            return dict(out)
+    except Exception:
+        pass
+    return dict(_FEED_LOGOS["map"])
+
+
+def app_logo_url(slug, prof=None, *, publik_apps=None, feed_logos=None):
+    """Best logo URL for an app (explicit icon > Publik listing > public feed > GitHub owner avatar)."""
+    prof = prof or {}
+    icon = normalize_logo_url(prof.get("icon") or prof.get("icon_url") or prof.get("logo_url"))
+    if icon:
+        return icon
+    for a in publik_apps or []:
+        if a.get("slug") == slug:
+            icon = normalize_logo_url(a.get("iconUrl") or a.get("logoUrl") or a.get("heroImageUrl"))
+            if icon:
+                return icon
+    if feed_logos and slug in feed_logos:
+        icon = normalize_logo_url(feed_logos.get(slug))
+        if icon:
+            return icon
+    if prof.get("repo"):
+        return github_owner_avatar(prof.get("repo"))
+    return None
+
+
+def search_github_repos(query, limit=8):
+    """Search public GitHub repositories by keyword, owner/repo, or github.com URL. No sign-in required."""
+    q = re.sub(r"\s+", " ", (query or "").strip())
+    if not q:
+        return []
+    limit = min(max(int(limit or 8), 1), 15)
+    cfg = config()
+    have = {p.get("repo", "").lower() for p in cfg.get("apps", {}).values() if p.get("repo")}
+    out, seen = [], set()
+
+    def _add(r):
+        if not isinstance(r, dict):
+            return
+        full = str(r.get("full_name") or "").strip()
+        if not full or full.lower() in seen:
+            return
+        seen.add(full.lower())
+        owner = r.get("owner") if isinstance(r.get("owner"), dict) else {}
+        out.append({
+            "full_name": full,
+            "html_url": r.get("html_url") or ("https://github.com/" + full),
+            "description": (r.get("description") or "").strip(),
+            "stars": int(r.get("stargazers_count") or 0),
+            "language": r.get("language") or "",
+            "icon": normalize_logo_url(owner.get("avatar_url")) or github_owner_avatar(full),
+            "imported": full.lower() in have,
+        })
+
+    exact = repo_name(q)
+    if exact:
+        st, body = _github(f"/repos/{exact}")
+        if st == 200:
+            try:
+                _add(json.loads(body))
+            except Exception:
+                pass
+
+    search_q = exact or q
+    st, body = _github(f"/search/repositories?q={urllib.parse.quote(search_q)}&sort=stars&per_page={limit}")
+    if st == 200:
+        try:
+            for item in (json.loads(body).get("items") or []):
+                _add(item)
+                if len(out) >= limit:
+                    break
+        except Exception:
+            pass
+    elif not out:
+        if st in (403, 429):
+            raise ValueError("GitHub search rate limit reached. Type owner/name directly or try again in a minute.")
+        raise ValueError(f"GitHub search answered {st}. Try again shortly.")
+    return out[:limit]
+
+
 def import_repo(text):
     """Add one public GitHub repo as an app to research. Returns its slug."""
     full = repo_name(text)
@@ -377,8 +505,10 @@ def import_repo(text):
     slug = "gh-" + re.sub(r"[^a-z0-9]+", "-", r["full_name"].lower()).strip("-")
     prof = make_profile(r.get("name") or full, r.get("description") or "", _readme(r["full_name"]),
                         "Topics: " + ", ".join(r.get("topics") or []) if r.get("topics") else "")
+    owner = r.get("owner") if isinstance(r.get("owner"), dict) else {}
+    icon = normalize_logo_url(owner.get("avatar_url")) or github_owner_avatar(r["full_name"])
     prof.update({"source": "github", "repo": r["full_name"], "url": r.get("html_url"), "tagline": r.get("description"),
-                 "stars": r.get("stargazers_count") or 0})
+                 "stars": r.get("stargazers_count") or 0, "icon": icon})
     local = _local()
     local.setdefault("apps", {})[slug] = prof
     _save(local)
@@ -393,17 +523,28 @@ def sync_publik_apps(src=None):
     """List every publik listing of the signed-in account. A new one is turned on while fewer than
     max_evaluated_apps are on; the others wait in the list, off. Returns (new slugs, problems)."""
     src = src or sources()
-    cfg, local, new, fails = config(), _local(), [], []
+    cfg, local, new, fails, dirty = config(), _local(), [], [], False
     for a in src.get("apps") or []:
         slug = a.get("slug")
-        if not slug or slug in cfg["apps"]:
+        if not slug:
             continue
-        local.setdefault("apps", {})[slug] = {"label": (a.get("name") or slug)[:40], "tagline": a.get("oneLiner") or "", "source": "publik",
-                                             "repo": repo_name(a.get("repoUrl") or ""), "url": "https://publikhq.com/apps/" + slug,
-                                             "pending": True, "imported_at": now()}
+        icon = normalize_logo_url(a.get("iconUrl") or a.get("logoUrl") or a.get("heroImageUrl"))
+        if slug in cfg["apps"]:
+            if icon and slug in (local.get("apps") or {}) and not local["apps"][slug].get("icon"):
+                local["apps"][slug]["icon"] = icon
+                dirty = True
+            continue
+        entry = {"label": (a.get("name") or slug)[:40], "tagline": a.get("oneLiner") or "", "source": "publik",
+                 "repo": repo_name(a.get("repoUrl") or ""), "url": "https://publikhq.com/apps/" + slug,
+                 "pending": True, "imported_at": now()}
+        if icon:
+            entry["icon"] = icon
+        local.setdefault("apps", {})[slug] = entry
         new.append(slug)
-    if new:
+        dirty = True
+    if dirty:
         _save(local)
+    if new:
         on = local.get("enabled")
         room = cfg.get("max_evaluated_apps", 6) - (len(on) if on is not None else sum(1 for p in cfg["apps"].values() if not p.get("pending")))
         for s in new[:max(room, 0)]:

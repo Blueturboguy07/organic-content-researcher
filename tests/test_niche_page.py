@@ -388,7 +388,7 @@ class TestNichePage(unittest.TestCase):
         doc["formats"].append(P.film_format("mine", vids))
         styles = [P.edit_style("one", "talking_head_selfie", vids[:2]), P.edit_style("two", "desk_vlog", vids[2:])]
         html = niche_page.build_niche_html([_sample_pack()], formats_doc=doc, edit_doc=P.edit_doc(styles, vids))
-        steps = [P.look(True), P.click("format", "fmt_cross_02"), P.look(True), P.click("close"), P.click("format", "mine"), P.look(True), P.click("video", "tt:a", **{"in": "#drawer"}), P.look(True), P.click("view", "videos"), P.look(True),
+        steps = [P.look(True), P.click("search-more"), P.look(True), P.click("close"), P.click("format", "fmt_cross_02"), P.look(True), P.click("close"), P.click("format", "mine"), P.look(True), P.click("video", "tt:a", **{"in": "#drawer"}), P.look(True), P.click("view", "videos"), P.look(True),
                  P.click("video", "tt:b"), P.look(True), P.click("view", "edit"), P.look(True), P.click("footage", "talking_head_selfie"), P.look(True),
                  P.click("footage", "interview"), P.look(True), P.click("footage", "screen_demo"), P.look(True), P.click("theme"), P.look(True)]
         empty = P.open_page(niche_page.build_niche_html([]), *[s for v in P.VIEWS for s in (P.click("view", v), P.look(True))])
@@ -397,7 +397,7 @@ class TestNichePage(unittest.TestCase):
             screen = re.sub(r"(?s)<script>.*?</script>", "", snap["html"])
             _assert_deslopifier_compliant(self, screen)
             drawn |= set(re.findall(r'data-act="([\w-]+)"', screen))
-        self.assertEqual(drawn, {"view", "topic", "days", "footage", "format", "video", "back", "close", "reset", "go-edit", "go-style", "theme", "copy"})
+        self.assertEqual(drawn, {"view", "topic", "days", "footage", "format", "video", "search-more", "apply-refine", "back", "close", "reset", "go-edit", "go-style", "theme", "copy"})
 
     def test_load_packs_and_formats_from_dir(self):
         with tempfile.TemporaryDirectory() as td:
