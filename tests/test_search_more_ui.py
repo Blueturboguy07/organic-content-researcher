@@ -454,6 +454,134 @@ window.addEventListener('load', async () => {
             self.assertIn("Search more", snaps[1]["drawer"]["text"])
             self.assertFalse(snaps[2]["drawer"]["open"])
 
+    @P.needs_node
+    def test_authenticated_flow_search_more_sidebar_and_connected_github_repos(self):
+        """Interactive Chrome E2E test for signed-in Publik users: full multi-platform search,
+        signed-in status strip, enabled Run full research, Your apps logos, and connected GitHub repos."""
+        chrome = next((p for p in (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            shutil.which("google-chrome"),
+            shutil.which("chromium"),
+        ) if p and os.path.exists(p)), None)
+        if not chrome:
+            self.skipTest("Chrome not installed")
+
+        html = niche_page.build_niche_html([_sample_pack()], formats_doc=_sample_formats_doc())
+        svg_icon = b'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#15805d"/></svg>'
+        calls = []
+        done_ev = threading.Event()
+        probe_out = {}
+
+        class AuthMockHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, body, ctype="application/json"):
+                raw = body if isinstance(body, bytes) else body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("content-type", ctype)
+                self.send_header("content-length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                base = f"http://127.0.0.1:{self.server.server_address[1]}"
+                if self.path == "/probe.html":
+                    probe_js = r"""
+<script>
+window.addEventListener('load', async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  await wait(80);
+  document.getElementById('btn-search-more').click();
+  await wait(250);
+  const drawer = document.getElementById('drawer');
+  const authStrip = (drawer.querySelector('.sm-strip') || {}).textContent || '';
+  const hasSignInBtn = Boolean(drawer.querySelector('[data-act="sm-signin"]'));
+  const runBtn = drawer.querySelector('[data-act="sm-run"]');
+  const runEnabled = Boolean(runBtn && !runBtn.disabled);
+  const logosLoaded = [...drawer.querySelectorAll('.app-logo img')].every(img => img.complete && img.naturalWidth > 0);
+  const logoCount = drawer.querySelectorAll('.app-logo').length;
+  const connectedRepoVisible = drawer.innerHTML.includes('akrit/my-publik-app');
+
+  document.getElementById('sm-prompt').value = 'SaaS founder demos';
+  document.getElementById('sm-prompt-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await wait(120);
+  const searchMsg = (drawer.querySelector('.sm-msg') || {}).textContent || '';
+
+  await fetch('/probe-done', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ authStrip, hasSignInBtn, runEnabled, logosLoaded, logoCount, connectedRepoVisible, searchMsg }),
+  });
+});
+</script>"""
+                    return self._send(200, html.replace("</body>", probe_js + "</body>"), "text/html; charset=utf-8")
+                if self.path.startswith("/icon/"):
+                    return self._send(200, svg_icon, "image/svg+xml")
+                if self.path.startswith("/api/state"):
+                    return self._send(200, json.dumps({
+                        "who": {"signed_in": True, "own_key": False, "handle": "akrit"},
+                        "apps": [
+                            {"slug": "iris", "label": "Iris", "source": "publik", "on": True, "what": "Desktop AI copilot", "icon": base + "/icon/iris.svg", "installs": 1200, "hashtags": ["ai"]},
+                            {"slug": "publikclip", "label": "Publik Clip", "source": "publik", "on": True, "what": "Vertical clipper", "icon": base + "/icon/clip.svg", "installs": 500, "hashtags": ["clips"]},
+                        ],
+                        "max_apps": 6,
+                        "github": {"connected": True, "login": "akrit", "repos": [
+                            {"full_name": "akrit/my-publik-app", "description": "Connected repo", "stars": 42, "language": "Rust", "icon": base + "/icon/gh.svg", "imported": False},
+                        ]},
+                        "run": {"running": False, "prompt": None, "mode": None, "last": None, "page": False},
+                        "social": {"enabled": True, "max_usd": 2.0},
+                        "tools_missing": [],
+                    }))
+                if self.path == "/api/log":
+                    return self._send(200, json.dumps({"running": True, "lines": ["Fetching TikTok + Instagram + YouTube..."]}))
+                return self._send(404, json.dumps({"error": "not found"}))
+
+            def do_POST(self):
+                n = int(self.headers.get("content-length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                if self.path == "/probe-done":
+                    probe_out.update(body)
+                    done_ev.set()
+                    return self._send(200, json.dumps({"ok": True}))
+                calls.append((self.path, body))
+                if self.path == "/api/search-more":
+                    return self._send(200, json.dumps({"ok": True, "prompt": body.get("prompt"), "mode": "full", "days": body.get("days")}))
+                return self._send(404, json.dumps({"error": "not found"}))
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), AuthMockHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        with tempfile.TemporaryDirectory() as profile:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/probe.html"
+            proc = subprocess.Popen(
+                [chrome, "--headless=new", "--disable-gpu", "--no-first-run", "--use-mock-keychain",
+                 "--password-store=basic", "--disable-sync", "--disable-extensions",
+                 "--disable-background-networking", "--disable-component-update",
+                 "--user-data-dir=" + profile, "--window-size=1280,900", url],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            try:
+                self.assertTrue(done_ev.wait(20), "Authenticated Chrome probe did not complete")
+            finally:
+                try:
+                    os.killpg(proc.pid, 9)
+                except ProcessLookupError:
+                    pass
+                proc.wait(timeout=5)
+                srv.shutdown()
+                srv.server_close()
+
+        self.assertIn("Signed in to publik as @akrit", probe_out["authStrip"])
+        self.assertFalse(probe_out["hasSignInBtn"])
+        self.assertTrue(probe_out["runEnabled"])
+        self.assertEqual(probe_out["logoCount"], 3)
+        self.assertTrue(probe_out["logosLoaded"])
+        self.assertTrue(probe_out["connectedRepoVisible"])
+        self.assertIn("full multi-platform search", probe_out["searchMsg"])
+        self.assertEqual(calls, [("/api/search-more", {"prompt": "SaaS founder demos", "days": 14})])
+
 
 if __name__ == "__main__":
     unittest.main()
