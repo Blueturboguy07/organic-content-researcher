@@ -334,6 +334,7 @@ def pick_cli(argv) -> int:
     p.add_argument("--days", type=float, default=recency.HARD_MAX_AGE_DAYS)
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--json", action="store_true", help="Print one JSON object")
+    p.add_argument("--with-diary", action="store_true", help="Add the diary of the first reel. A new one takes some minutes and one paid model call")
     ns, code = _parse(p, argv)
     if ns is None:
         return code
@@ -343,6 +344,9 @@ def pick_cli(argv) -> int:
             raise sqlite3.OperationalError(f"no stored data at {D.DB_PATH}")
         db = D.connect(wait=4)
         out = pick(db, talk_type=ns.talk_type, niche=ns.niche, words=ns.words, platform=ns.platform, days=ns.days, limit=ns.limit)
+        if ns.with_diary and out["references"]:
+            from . import diary
+            out["references"][0]["diary"] = diary.get(db, out["references"][0]["id"])
     except (ValueError, sqlite3.DatabaseError) as ex:
         print(f"pick: {ex}", file=sys.stderr)
         return 2 if isinstance(ex, ValueError) else 1

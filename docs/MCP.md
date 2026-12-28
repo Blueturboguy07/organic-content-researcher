@@ -73,6 +73,17 @@ A program can ask for reels of one talk type directly. It reads the stored data 
 python3 -m researcher pick --talk-type news --niche ai_tools --words "openai release" --json
 ```
 
+The diary of one reel says beat by beat what is said, with which feeling and stress, what appears, and which sound comes in at which moment. It is made once and
+then kept. A new one takes 2 to 4 minutes and one model call that reads video (LLM_COMMAND, or the API in use), at most DIARY_LIMIT new ones in 24 hours (2):
+
+```sh
+export DIARY_MEASURE_COMMAND="uv run -q --script scripts/measure_reel.py"   # word times, sound onsets, cuts. Needs uv, ffmpeg and yt-dlp
+python3 -m researcher diary --reel <id, code or link> --json                # code 3 and an "error" when the reel cannot be read
+python3 -m researcher diary --reel <id> --kept-only --json                   # only a diary that is there already, never a new one
+python3 -m researcher pick --talk-type news --with-diary --json             # the same for the first reel that is picked
+python3 -m researcher diary --resound diaries.jsonl --out new.jsonl          # measures only the sounds of finished diaries again: no model, no cost
+```
+
 `--talk-type` is required. `--niche`, `--words`, `--platform` (instagram), `--days` (21) and `--limit` (10) are optional. The JSON object has `status`, `why`, `asked`, `data_age_hours` and `references[]`, each with `link`, `creator`, `views`, `views_at_least`, `posted`, `talk_type`, `niche`, `niche_tier`, `breakout`, `hook`, `what_happens` and `format` (or null). Code 0 also when nothing was found, 2 for a wrong argument (also `--days` above 21), 1 when there is no stored data.
 
 New videos get their type with `python3 -m researcher talk-types`, after `read-formats`. That step uses a model on stored text.

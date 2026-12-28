@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Content Researcher</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="gate" class="gate" aria-live="polite"><div class="gate-box"><svg class="mark"><use href="icons.svg#film"/></svg><h1 id="gate-title">Content Researcher</h1><p id="gate-body">Connecting to publik.</p><p id="gate-note" class="mut" hidden></p><div id="gate-buttons" class="row"></div></div></main>
+<div id="app" hidden>
+  <header class="top">
+    <span class="brand"><svg><use href="icons.svg#film"/></svg><span>Content Researcher</span></span>
+    <nav id="tabs" role="tablist" aria-label="Pages"></nav>
+    <span class="tools">
+      <button class="btn icon" id="refresh" title="Get the newest research" aria-label="Get the newest research"><svg><use href="icons.svg#reset"/></svg></button>
+      <button class="btn icon" id="theme" title="Light or dark" aria-label="Light or dark"><svg><use href="icons.svg#moon"/></svg></button>
+      <button class="btn icon" id="settings" title="AI settings" aria-label="AI settings"><svg><use href="icons.svg#setup"/></svg></button>
+    </span>
+  </header>
+  <p id="stale" class="stale" hidden></p>
+  <main id="page" class="wrap" tabindex="-1"></main>
+</div>
+<dialog id="panel" aria-labelledby="panel-title"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

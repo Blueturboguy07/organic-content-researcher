@@ -82,6 +82,7 @@ python3 -m researcher read-formats --limit 400          # a model reads hits and
 python3 -m researcher format-library --build --assign   # shared structures, then one or none for each video
 python3 -m researcher talk-types --limit 100            # a model sorts recent talking videos: camera, product, news
 python3 -m researcher pick --talk-type news --niche ai_tools --json   # recent viral reels of that type, stored data only
+python3 -m researcher diary --reel <id> --json   # one reel beat by beat: words, feeling, stress, pictures, sounds (docs/MCP.md)
 python3 -m researcher sounds <folder>       # take in measured sound of Instagram reels (reels.jsonl, events.jsonl)
 python3 -m researcher instagram            # free: newest reels of the Instagram creators already known, or --accounts a,b
 python3 -m researcher edit-probe --limit 40 # measure cuts, silence and loudness of recent hits

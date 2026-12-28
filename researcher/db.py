@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS improvements(id INTEGER PRIMARY KEY, started_at INT, 
   targets TEXT, error TEXT);
 CREATE TABLE IF NOT EXISTS instagram_reads(handle TEXT PRIMARY KEY, read_at INT);
 CREATE TABLE IF NOT EXISTS talk_types(item_id TEXT PRIMARY KEY, data TEXT, reader TEXT, read_at INT);
+CREATE TABLE IF NOT EXISTS diaries(item_id TEXT PRIMARY KEY, data TEXT, made_at INT);
+CREATE TABLE IF NOT EXISTS diary_reads(id INTEGER PRIMARY KEY, item_id TEXT, at INT);
 CREATE INDEX IF NOT EXISTS snap_item ON snapshots(item_id, fetched_at);
 CREATE INDEX IF NOT EXISTS search_cache_lookup ON search_cache(platform, tag, fetched_at);
 """

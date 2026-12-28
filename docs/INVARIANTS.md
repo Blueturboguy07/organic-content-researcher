@@ -157,7 +157,7 @@ Let T = {camera, product, news}, N = the 12 topics of `verticals.VERTICALS`. For
 - **TT5 order.** key(r) = (tier, -w, -b, -views, id), lexicographic, w = the number of different asked words that r has (as in MCP5, in X, what happens and the topic of the reading), b = the breakout score of its newest scoring round, in [0, 10] (computed from its own numbers when that round has no number in [0, 10] for it, or no round has scored it). The output is sorted by key. Words change the order only, never the set P.
 - **TT6 widening.** Of each creator (name without @ and case) only the 2 best by key stay. Whole tiers are added in increasing order until the set has >= 3 reels of >= 2 creators. After that no later tier is added. Then the first `limit` are given.
 - **TT7 status.** Nothing returned: "not_enough_evidence", and the list is empty. Else "partial" iff the set before the limit has < 3 reels or < 2 creators, or a returned reel has tier > 0. Else "ok". For "partial", `why` names the number of reels before the limit when they are too few, and each other niche that was used. With words asked and no returned reel that has them all, `why` says so, which does not change the status.
-- **TT8 pick.** `pick` makes no network request and calls no model. With `--json` it prints exactly one JSON object and ends with 0, also when nothing was found. A wrong type, niche, platform, days (not in ]0, 21]) or limit (< 1) ends with 2, a missing or unreadable store with 1, and both print nothing on standard output. A missing store is not created. Equal store, inputs and moment give the same references in the same order.
+- **TT8 pick.** `pick` makes no network request and calls no model, except with `--with-diary` (DK5). With `--json` it prints exactly one JSON object and ends with 0, also when nothing was found. A wrong type, niche, platform, days (not in ]0, 21]) or limit (< 1) ends with 2, a missing or unreadable store with 1, and both print nothing on standard output. A missing store is not created. Equal store, inputs and moment give the same references in the same order.
 - **TT9 sorting.** Only recent hits (>= 50,000 views, <= 21 days) with s = true and no stored answer are sent to the model, and the request has neither the creator name field nor the numbers of a video. An answer is valid iff its position was asked for and its type is known. Of each position the first valid answer is stored. A video without an answer stays in the queue. An error in one batch does not stop the others.
 
 ## Sound habits (`sound_habits.py`)
@@ -170,6 +170,73 @@ Input: `reels` rows {reel, creator, posted "YYYY-MM-DD"} and `events` rows {reel
 - **SD6 examples.** At most 2 for a kind, of different creators, newest first. Each has the https link of its reel and `at_second` in [0, length]: the start of an effect of that kind, cut down to a tenth of a second.
 - **SD7 where.** `how_to_edit` has `sound` iff the platform is instagram or all, the footage is spoken (`has_speech`, or when not given a footage type in SPOKEN), a footage type is known, and `summary` is not None. A missing or damaged file means no `sound`, never an error.
 - **SD8 taking in.** The command `sounds <folder>` ends with 0 and replaces the file iff R is not empty and every line of both files is JSON. Else the file stays as it was.
+
+## Reel diary (`diary.py`, `scripts/measure_reel.py`)
+One JSON object of schema "reel-diary/1" for one stored video. Let L = length_s, b_1..b_n = the beats with [f_i, t_i) = [from_s, to_s), W = the measured words
+in order with start a(w), O = the measured onsets, C = the measured cuts, M(x) = the time the model gave for x. All times have 2 decimals; rules hold up to 0.005.
+`build(m, answer, meta)` makes it from the checked measurement m (`check_measure`) and the answer of the model. It raises `Unreadable` or gives a diary that keeps DIA-1 to
+DIA-8. This holds for every answer: missing, wrong, overlapping or doubled parts never give a diary that breaks a rule, and never another exception.
+- **DIA-1 order.** n >= 1, 0 <= f_1, f_i < t_i, t_i <= f_(i+1), t_n <= L + 0.05.
+- **DIA-2 cover.** The words of b_1..b_n, one after the other, are W: each word once, in order. A beat without words exists only when a visual or a sound is in it. It has
+  emphasis 0, no stress, and its visual has on_word = offset_s = null.
+- **DIA-3 length.** 0.3 <= t_i - f_i <= 6.0, and at most 14 words in a beat.
+- **DIA-4 emphasis.** e_i in {0,1,2,3}. |{i : e_i = 3}| <= max(1, ceil(L / 15)); the ones above that become 2. When a
+  long beat of the model is told in parts, a part without any of the words that the model stressed in that beat has e_i <= 1. Else e_i is what the model gave. Every stressed word is a word of its beat. e_i = 0 has no stress.
+- **DIA-5 visual.** At most one in a beat. from_s in [f_i - 0.35, t_i). on_word is a word of the beat and offset_s = from_s - a(on_word). from_s is a cut of C when one is within
+  0.3 s of M, else, when M > 0.3, the largest measured change of the picture within 0.3 s, else M (a picture that is there from the first moment has no start to measure). Two visuals that cannot have a beat each are told as one: both texts in `shows`.
+- **DIA-6 sound.** Each effect in exactly one beat, hit_s in [f_i - 0.15, t_i). hit_s is the moment the sound hits. An onset is o = (s, level, bands, p) with start s and loudest point
+  s <= p <= L - 0.01 (p = s when the measurement gives none or an earlier one; a later one is set to L - 0.01). W = {whoosh, riser} grow. The distance of o from M is max(s - M, M - p, 0) for W and |s - M| for the other classes. o can be the
+  sound iff (1) for a class of {whoosh, riser, pop, click, ding, typing, cash, sparkle, camera, scratch, glitch} its bands are not known or have mid or high, (2) the distance x is
+  <= 0.3, and (3) it is not there by chance: with F = the onsets that keep (1) and are at least as loud as o, and y = max(x, 0.05), the union of the intervals [s' - y, p' + y] over F for W
+  ([s' - y, s' + y] for the other classes), cut to [0, L], has a length <= 0.1 L.
+  The nearest free one is taken (of equals, the one with the smallest |s - M|). Then hit_s = p and start_s = s for W, hit_s = s without start_s for the others, db_vs_voice = its level and
+  sure = true. When none is free: hit_s = M, db_vs_voice = null, sure = false, no start_s. An effect of the same class whose onsets are all used, one of them by its own class, is the
+  same effect told twice and is left out. No onset is used twice, and no two of W have the same loudest point as hit_s from one measurement. 0 <= start_s <= hit_s.
+  offset_s = hit_s - t, with t = the start of the visual of its beat, a word of its beat (a stressed one when there is one), a cut of its beat, or the end of the speech before the pause,
+  as `on` says. `on` is what the model says when that exists there (a visual within 1 s of hit_s, a cut of the beat within 0.5 s, a word of the beat, a pause of >= 0.3 s after a word
+  that ends at most 0.15 s after hit_s, with hit_s not after the start of the next word). Otherwise it is the nearest of them that is at most 0.3 s from hit_s. When there is none,
+  on = offset_s = null, and on = null iff offset_s = null.
+  A sound without a time M in [0, L) is left out.
+- **DIA-7 sums.** effects_per_min = round(60 |sounds| / L, 2). quiet_share = round(|{i : no visual and no sound}| / n, 2). sound_classes counts the classes. pattern has <= 5 texts.
+- **DIA-8 closed lists.** talk_type, role, emotion, music, kind, class, on and feeling are in the lists of `diary.py`, or null when the model gave nothing known (`on`: see DIA-6; talk_type: the type in the store comes first; topic: the text of the model comes
+  first, then the subject in the store). A visual without a known
+  kind and an effect without a known class are left out. Texts are one line, without control signs and long dashes (U+2012 to U+2015, U+2E3A, U+2E3B).
+- **DIA-9 cut.** `cut` of a beat is true iff a cut of C belongs to it. A cut c with f_i - 0.1 <= c < t_i belongs to that beat, to the later one when there are two. A cut in no beat belongs to
+  the nearest beat when that is at most 0.5 s away, else to none.
+- **DIA-10 what the model sees.** The request has each word once with its number (from 0) and start. A word that stands out is marked: L = louder or softer than the median by >= 3 dB, H = higher or
+  lower than the median pitch by >= 3 semitones, S = its time divided by (letters + 1) >= 1.6 times the median, P = a pause of >= 0.2 s. It has every onset and cut, and the clip, the clip without the voice
+  and the sheets when the measuring program gave them. Word 0 can be stressed and can carry a visual like every other word.
+- **DIA-11 shape.** Let g = [p, q] be the words of a beat of the model, up to the next beat of the model. It is *fit* iff it has at most 14 words, a(p) to the end of q is at most 5.7 s, and
+  a(p) to the start of the next one (or L) is at least 0.3 s. When all beats of the model are fit, every one starts a beat of the diary at a(p), and a beat of the diary starts inside g only
+  where a second visual needs a beat (DIA-5). A beat that is not fit because it is long is divided where w(k) is largest: the pause before word k, plus 0.25 when the word before
+  ends with one of . ? ! , minus 0.05 for each word that k is away from the middle (p + q + 1) / 2; the parts are divided again until they are fit. A beat that is too short joins the
+  neighbour with which it is fit and has the fewest words, and what the model said about the one with more words stays. A beat ends with its last word, but not before 0.3 s.
+  A visual or sound in a silence: when the silence is shorter than 1 s and the beat before it stays <= 6 s, that beat reaches up to the next one. Else the silence gets a beat without words.
+- **DK1 once.** For one video there is at most one diary in the store. When it is there, `get` and `make` return the same object, whatever its age, and measure nothing and ask no model.
+  With `--kept-only` (`get(..., kept_only=True)`) nothing new is ever made: no measurement, no model call, nothing written, no wait for another diary. When none is kept it is DK3 with the
+  error "no diary is kept", or "not in the store" for a reel that is not known. `--kept-only` without --reel is wrong use.
+- **DK2 daily limit.** Let N = DIARY_LIMIT (a whole number >= 0, 2 when it is anything else, never above 10). For every moment t the number of model calls for diaries in ]t - 24 h, t] is <= N,
+  also when calls fail, when the program dies during a call, and when two programs ask at once. One new diary is at most one model call. At the limit nothing is measured.
+- **DK3 failure.** When there is no diary, `diary --json` prints exactly {"schema": "reel-diary/1", "reel": <code>, "error": <one line, 1 to 200 characters>} and ends with 3. Nothing is kept in
+  the store as a diary. With a diary it prints the diary and ends with 0. Wrong arguments end with 2. Standard output with `--json` is always one JSON object, except for wrong arguments.
+  Without `--json` a missing diary is one line with the reason, a diary is readable text, and the codes are the same.
+- **DK4 recent.** A new diary is made only for a video that `recency.can_show` allows at 21 days.
+- **DK5 first pick only.** `pick --with-diary` gives the answer of `pick` plus the field `diary` (a diary or the object of DK3) in the first reference and in no other. With no reference nothing is
+  made. Its exit code is that of `pick`. Without the option nothing is measured and no model is called (TT8).
+- **DK6 names.** `--reel` takes the id of the store, the code without the platform, or a link of the video. `reel` in the answer is the code without the platform.
+- **DK7 what leaves.** The request to the model names neither the creator nor any number of views. The measuring program gets the address of the clip and nothing else: for Instagram
+  the fresh address on the public page of the reel, and the stored address when that page gives none. Without any address nothing is measured (DK3).
+- **DK8 head.** link, creator, views (a whole number or null) and posted (the UTC day, YYYY-MM-DD) are those of the store. `measured` = {by, on: the UTC day it was made, checked: false}.
+- **DK9 measuring again.** `resound(d, m)` gives a new diary and leaves d as it was. The set of effects (class, name, feeling) is the same, none is lost or added. M of an effect is its old hit_s,
+  and DIA-6 says which onset it gets, but nothing is left out as told twice. With an onset: new hit_s, level, sure = true, start_s for W only. Without: hit_s, on and offset_s stay, db_vs_voice = null,
+  sure = false, no start_s. An effect stays in its beat while hit_s is in [f - 0.15, t) of it, with the same `on` and the same t of DIA-6 (offset_s = hit_s - t). Else it goes to the
+  beat that has hit_s (the earlier one when hit_s is in the windows of two), with on = visual when it was on a visual and that beat has one within 1 s, else on = offset_s = null. When hit_s is in no beat, the last beat before it gets
+  t_i = hit_s + 0.01, if it then lasts at most 6 s; if not, the effect is treated as one without an onset. The three sums of DIA-7 are made again. All else is equal. It raises
+  `Unreadable` when the result breaks a rule that d did not break.
+- **DK10 the command of it.** `diary --resound FILE --out FILE2` reads one diary a line. It never calls a model, never touches the store and does not count for the limit of the day. A diary without
+  effects is copied and not measured. `spoken` has [from_s, to_s] of every beat with words, in order. `link` gets {platform: "instagram", id: "ig:" + code, url} for a reel with an instagram.com link. Each finished diary is written at once, one line each, and one that is in FILE2 already (same `reel`) is not done again. A diary that fails (no
+  link, no measurement, a length that differs by more than 0.5 s) is not written; the others go on. Code 0 when all are done, 3 when one failed, 2 for wrong use (also FILE = FILE2, FILE
+  missing, --reel together with --resound, neither of them, one of --resound and --out alone).
 
 ## Free Instagram reading (`instagram_feed.py`)
 Let k(v) = the highest view count stored for reel v, and c(v) = the count that a free page shows now. A free count is lower than the number of plays: in 23 reels read on 2026-12-24 it was a quarter or more of it.

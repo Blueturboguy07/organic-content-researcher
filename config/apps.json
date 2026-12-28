@@ -215,8 +215,8 @@
     "instagram_hashtags_per_app": 2,
     "tiktok_hashtags_per_app": 1,
     "limit": 15,
-    "max_usd_per_run": 2.0,
-    "max_usd_total": 25.0,
+    "max_usd_per_run": 1.1,
+    "max_usd_total": 2.8,
     "max_usd_account": 4.85
   }
 }

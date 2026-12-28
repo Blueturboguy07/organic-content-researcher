@@ -1,0 +1,1 @@
+{ "identifier": "main", "description": "The app's own window. The sign-in window gets nothing.", "windows": ["main"], "permissions": ["core:event:default"] }
