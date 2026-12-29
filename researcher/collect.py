@@ -32,8 +32,12 @@ def run(db, run_id):
         except Exception as ex:
             _status(db, run_id, name, False, 0, str(ex))
 
-    for name, fn in (("youtube", lambda: video.youtube(db)), ("tiktok", video.tiktok), ("instagram seeds", video.instagram_seeds),
-                     ("publik social (paid)", lambda: social.collect(slugs))):
+    video_sources = [("youtube", lambda: video.youtube(db))]
+    if any(str(a).strip().lstrip("@") for p in util.active_config()["apps"].values() for a in p.get("tiktok_accounts", [])):
+        video_sources.append(("tiktok", video.tiktok))
+    video_sources += [("instagram seeds", video.instagram_seeds),
+                      ("publik social (paid)", lambda: social.collect(slugs))]
+    for name, fn in video_sources:
         try:
             items, fails = fn()
             for it in items:

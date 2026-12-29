@@ -1,0 +1,164 @@
+{
+  "schema": "launchpoint_eval_20usd/4",
+  "status": "stopped_at_spend_cap_during_stage_3",
+  "dataset": {
+    "source_db": "private store, copy of 2026-12-22",
+    "total_items_in_db": 4904,
+    "matched_5x_pairs_total": 437,
+    "matched_5x_pairs_with_frame_readings": 144,
+    "discovery_pairs": 62,
+    "extra_3x_5x_pairs_teardowns": 78,
+    "heldout_5x_pairs": 82,
+    "heldout_creators": 59,
+    "heldout_pairs_fully_judged_at_most": 58,
+    "heldout_platforms": {
+      "youtube": 73,
+      "tiktok": 9
+    },
+    "note": "Matched with the first pairing rule, which allowed controls outside 0.4x to 1.8x of the median (28 of 437 pairs, 6 of these 144)."
+  },
+  "spend": {
+    "prior_interrupted_runs_usd": 8.5417,
+    "completed_run_usd": 13.3287,
+    "total_cumulative_usd": 21.8704,
+    "completed_run_calls": 597,
+    "by_stage": {
+      "teardown_6layer_neon": {
+        "calls": 72,
+        "in_tok": 93859,
+        "out_tok": 359618,
+        "reason_tok": 201483,
+        "usd": 5.6289,
+        "model": "google/gemini-4-neon",
+        "median_latency_ms": 37616.3
+      },
+      "teardown_6layer_flash_opt": {
+        "calls": 56,
+        "in_tok": 112772,
+        "out_tok": 216207,
+        "reason_tok": 0,
+        "usd": 0.5743,
+        "model": "google/gemini-3.8-flash",
+        "median_latency_ms": 24232.1
+      },
+      "arm_a_baseline_guide": {
+        "calls": 1,
+        "in_tok": 10843,
+        "out_tok": 4096,
+        "reason_tok": 2655,
+        "usd": 0.0885,
+        "model": "google/gemini-4-neon",
+        "median_latency_ms": 45649.3
+      },
+      "arm_b_launchpoint_guide": {
+        "calls": 2,
+        "in_tok": 16156,
+        "out_tok": 8598,
+        "reason_tok": 6552,
+        "usd": 0.1694,
+        "model": "google/gemini-4-neon",
+        "median_latency_ms": 39701.7
+      },
+      "judge5x_arm0_control": {
+        "calls": 117,
+        "in_tok": 59118,
+        "out_tok": 64352,
+        "reason_tok": 56683,
+        "usd": 1.1131,
+        "model": "google/gemini-4-neon",
+        "median_latency_ms": 7626.9
+      },
+      "judge5x_armB_launchpoint_neon": {
+        "calls": 116,
+        "in_tok": 338568,
+        "out_tok": 76628,
+        "reason_tok": 68888,
+        "usd": 1.9958,
+        "model": "google/gemini-4-neon",
+        "median_latency_ms": 8275.2
+      },
+      "judge5x_armA_baseline": {
+        "calls": 117,
+        "in_tok": 228300,
+        "out_tok": 77952,
+        "reason_tok": 69797,
+        "usd": 1.74,
+        "model": "google/gemini-4-neon",
+        "median_latency_ms": 8172.3
+      },
+      "judge5x_armC_launchpoint_flash_opt": {
+        "calls": 116,
+        "in_tok": 331848,
+        "out_tok": 79264,
+        "reason_tok": 71493,
+        "usd": 2.0186,
+        "model": "google/gemini-4-neon",
+        "median_latency_ms": 8334.1
+      }
+    },
+    "teardown_cost_per_100_videos_usd": {
+      "gemini_4_neon_batch4": 1.9545,
+      "gemini_3_8_flash_batch8": 0.1294,
+      "flash_savings_pct": 93.4,
+      "flash_vs_neon_feature_agreement": 0.845,
+      "neon_parsed_ok": "288/288 (100.0%)",
+      "flash_parsed_ok": "428/444 (96.4%)"
+    },
+    "note": "The completed run is in the ledger. The ledger file was overwritten at each start, so the 8.5417 of the interrupted runs is as reported and cannot be checked. The total passed the 21.50 cap by 0.37."
+  },
+  "primary_heldout_5x_discrimination": {
+    "arm0_control": {
+      "correct": 65,
+      "trials": 117,
+      "accuracy": 0.5556,
+      "swap_consistent_pairs": 48,
+      "swap_consistent_accuracy": 0.5625,
+      "brier_score": 0.2841,
+      "swap_consistent_correct": 27,
+      "exact_binomial_p_vs_coin_flip": 0.471
+    },
+    "armA_baseline_winner_only": {
+      "correct": 61,
+      "trials": 117,
+      "accuracy": 0.5214,
+      "swap_consistent_pairs": 50,
+      "swap_consistent_accuracy": 0.52,
+      "brier_score": 0.3087,
+      "swap_consistent_correct": 26,
+      "exact_binomial_p_vs_coin_flip": 0.888
+    },
+    "armB_launchpoint_neon": {
+      "correct": 60,
+      "trials": 116,
+      "accuracy": 0.5172,
+      "swap_consistent_pairs": 54,
+      "swap_consistent_accuracy": 0.5185,
+      "brier_score": 0.273,
+      "swap_consistent_correct": 28,
+      "exact_binomial_p_vs_coin_flip": 0.892
+    },
+    "armC_launchpoint_flash_opt": {
+      "correct": 70,
+      "trials": 116,
+      "accuracy": 0.6034,
+      "swap_consistent_pairs": 56,
+      "swap_consistent_accuracy": 0.6071,
+      "brier_score": 0.2447,
+      "swap_consistent_correct": 34,
+      "exact_binomial_p_vs_coin_flip": 0.141
+    },
+    "armC_vs_armA_delta_pp": 8.21,
+    "armC_vs_control_delta_pp": 4.79,
+    "armA_vs_control_delta_pp": -3.42,
+    "armB_vs_armA_delta_pp": -0.41,
+    "conclusion": "Inconclusive. No arm differs from a coin flip or from another arm at the 0.05 level.",
+    "armC_vs_control_fisher_p_trials_as_independent": 0.508,
+    "armC_vs_armA_fisher_p_trials_as_independent": 0.235,
+    "caveats": [
+      "466 of 656 planned judgements were made. The spend cap stopped the rest. No judge reply was cut off: every one ended with finish_reason stop.",
+      "The two orders of a pair are not independent, so the Fisher p values are too small if anything.",
+      "The baseline guide was cut short by max_tokens.",
+      "Arm C used the guide built from Neon teardowns, so its cost is not the cost of Flash teardowns alone."
+    ]
+  }
+}
