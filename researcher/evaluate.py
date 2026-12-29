@@ -134,7 +134,7 @@ def _run(db, run_id, kinds):
                                        kind=kind, guide=GUIDE[kind], lines=lines)
         for attempt in range(2):
             try:
-                data = llm.parse_json(llm.chat(stage, prompt, max_tokens=3500))
+                data = llm.parse_json(llm.chat(stage, prompt, max_tokens=3500, cache=attempt == 0))
             except Exception as e:
                 data = None
             if isinstance(data, list):

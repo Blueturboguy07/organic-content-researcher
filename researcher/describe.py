@@ -568,6 +568,27 @@ def _image_mime(data):
     return "image/jpeg"
 
 
+def _compact_image(data):
+    """Use optimized JPEG coding when available, keeping pixels and metadata."""
+    if len(data) < 24 * 1024 or not data.startswith(b"\xff\xd8"):
+        return data
+    jpegtran = shutil.which("jpegtran")
+    if jpegtran:
+        try:
+            code, compact = tied_output([jpegtran, "-copy", "all", "-optimize"], 5, data)
+            if code == 0 and compact.startswith(b"\xff\xd8") and len(compact) < len(data):
+                return compact
+        except OSError:
+            pass
+    return data
+
+
+def _image_part(data):
+    mime = _image_mime(data)
+    encoded = base64.b64encode(_compact_image(data)).decode()
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
+
+
 _DEFAULT_LLM_CHAT = llm.chat
 
 
@@ -677,11 +698,7 @@ def classify_thumbnail_visual(
         visuals=json.dumps(VISUALS),
         hook_visual_types=json.dumps(HOOK_VISUAL_TYPES),
     )
-    mime = _image_mime(img_data)
-    content = [
-        {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": f"data:{mime};base64," + base64.b64encode(img_data).decode()}},
-    ]
+    content = [{"type": "text", "text": prompt}, _image_part(img_data)]
     try:
         raw = llm.chat(stage, content, max_tokens=max_tokens)
     except Exception:
@@ -796,7 +813,7 @@ def run(db, run_id, ids=None):
                 seen.add(iid)
                 chosen.append(r)
     have = {r["item_id"] for r in db.execute("SELECT item_id FROM descriptions")}
-    todo = [r for r in chosen if r["id"] not in have]
+    todo = [r for r in chosen if r["id"] not in have and _item_get(r, "kind") in (None, "", "video")]
     if ids is None:
         todo = todo[:CAP_NEW]
     log(f"  describe: {len(chosen)} picked, {len(todo)} new")
@@ -806,8 +823,10 @@ def run(db, run_id, ids=None):
             frames, note = frames_for(item)
         except Exception:
             frames, note = [], ""
-        ex = json.loads(item["extra"] or "{}")
         text = ((item["title"] or "") + ("\n" + item["text"] if item["text"] and item["text"] != item["title"] else ""))[:1800]
+        if not frames and not text.strip():
+            return item, None, "no frames or caption", False
+        ex = json.loads(item["extra"] or "{}")
         prompt = PROMPT.format(platform=item["platform"], author=item["author"], track=ex.get("track") or "unknown",
                                duration=f"{int(item['duration'])} seconds" if item["duration"] else "unknown",
                                text=text, frames_note=note or "No frames are available. Use the text only.",
@@ -815,8 +834,7 @@ def run(db, run_id, ids=None):
                                hook_visual_types=json.dumps(HOOK_VISUAL_TYPES),
                                caption_styles=json.dumps(CAPTION_STYLES), hook_edits=json.dumps(HOOK_EDITS),
                                overlays=json.dumps(OVERLAYS), settings=json.dumps(SETTINGS))
-        content = [{"type": "text", "text": prompt}] + [
-            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(f).decode()}} for f in frames]
+        content = [{"type": "text", "text": prompt}, *map(_image_part, frames)]
         try:
             raw = llm.chat("describe", content, max_tokens=900)
         except llm.BudgetExhausted as e:
