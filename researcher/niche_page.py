@@ -7,7 +7,9 @@ Recent Videos lists the evidence behind both. Markup, styles and script are in n
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 import html as _html
 import json
 import os
@@ -33,9 +35,12 @@ _MODE_LABELS = {
 }
 
 
+_SCRIPT_JSON_ENCODER = json.JSONEncoder(ensure_ascii=False)
+
+
 def _safe_json_for_script(obj: Any) -> str:
     return (
-        json.dumps(obj, ensure_ascii=False)
+        _SCRIPT_JSON_ENCODER.encode(obj)
         .replace("<", "\\u003c")
         .replace(">", "\\u003e")
         .replace("&", "\\u0026")
@@ -52,7 +57,11 @@ def _parse_epoch(val: Any) -> float | None:
         if v <= 0:
             return None
         return v / 1000.0 if v > 1e12 else v
-    s = str(val).strip()
+    return _parse_epoch_text(str(val).strip())
+
+
+@lru_cache(maxsize=4096)
+def _parse_epoch_text(s: str) -> float | None:
     if not s:
         return None
     try:
@@ -184,7 +193,7 @@ def summarize_formats(formats_doc: dict[str, Any] | None) -> dict[str, Any]:
         if isinstance(med, (int, float)) and med > 0:
             medians.append(float(med))
         elif eps:
-            vs = sorted(_episode_views(e) for e in eps if _episode_views(e) > 0)
+            vs = sorted(v for e in eps if (v := _episode_views(e)) > 0)
             if vs:
                 medians.append(vs[len(vs) // 2])
 
@@ -296,9 +305,10 @@ def gate_recent(packs, formats_doc, edit_doc, now_ts: float, max_age_days: float
         out = []
         for v in videos or []:
             ts = _parse_epoch(v.get("published_at") or v.get("upload_date") or v.get("published_date")) if isinstance(v, dict) else None
-            if not recency.can_show(ts, now_ts, limit):
+            age = recency.age_days(ts, now_ts)
+            if age is None or age > limit or not ts <= now_ts:
                 continue
-            age = round(recency.age_days(ts, now_ts), 1)
+            age = round(age, 1)
             fresh = {**v, "age_days": age}
             if isinstance(v.get("numbers"), dict) and "age_days" in v["numbers"]:
                 fresh["numbers"] = {**v["numbers"], "age_days": age}
@@ -314,9 +324,10 @@ def gate_recent(packs, formats_doc, edit_doc, now_ts: float, max_age_days: float
     out_formats = formats_doc
     if isinstance(formats_doc, dict):
         clusters = []
+        limit = window_of(formats_doc)
         for c in _extract_clusters(formats_doc):
             key = next((k for k in ("episodes", "videos", "examples", "references") if isinstance(c.get(k), list)), None)
-            eps = keep(c.get(key), window_of(formats_doc)) if key else []
+            eps = keep(c.get(key), limit) if key else []
             if eps:
                 clusters.append({**c, key: eps, "newest_age_days": min(e["age_days"] for e in eps)})
         out_formats = {k: v for k, v in formats_doc.items() if k != "clusters"} | {"formats": clusters}
@@ -332,7 +343,12 @@ def gate_recent(packs, formats_doc, edit_doc, now_ts: float, max_age_days: float
                 creators = {str(by_id[i].get("author") or i).lower() for i in ids}
                 styles.append({**s, "reference_ids": ids, "newest_age_days": min(by_id[i]["age_days"] for i in ids),
                                "creator_count": len(creators), "proven": len(creators) >= edit_styles.PROVEN_CREATORS})
-        types = [{**t, "references": sum(1 for r in refs if r.get("footage") == t.get("key"))} for t in edit_doc.get("footage_types") or []]
+        footage_types = list(edit_doc.get("footage_types") or [])
+        if footage_types and all(isinstance(t.get("key"), str) for t in footage_types):
+            counts = Counter(footage for r in refs if isinstance(footage := r.get("footage"), str))
+            types = [{**t, "references": counts[t["key"]]} for t in footage_types]
+        else:
+            types = [{**t, "references": sum(r.get("footage") == t.get("key") for r in refs)} for t in footage_types]
         out_edit = {**edit_doc, "references": refs, "styles": styles, "footage_types": types}
     return out_packs, out_formats, out_edit
 
@@ -509,9 +525,12 @@ def build_niche_html(
         if days != default:
             shown[days] = {"formats": _extract_clusters(w.get("formats_doc")), "edit": _edit_payload(w.get("edit_doc"))}
         for p in w.get("videos") or []:
-            videos.update({str(r.get("id")): r for r in p.get("references") or []})
+            for ref in p.get("references") or []:
+                videos[str(ref.get("id"))] = ref
     for p in packs or []:
-        videos.update({str(r.get("id")): r for r in p.get("references") or [] if isinstance(r, dict)})
+        for ref in p.get("references") or []:
+            if isinstance(ref, dict):
+                videos[str(ref.get("id"))] = ref
     payload = {
         "windows": shown, "videos": list(videos.values()), "default_days": default, "presets": list(recency.AGE_PRESETS),
         "archetype_labels": _ARCHETYPE_LABELS, "mode_labels": _MODE_LABELS,
@@ -522,9 +541,16 @@ def build_niche_html(
         "observed": {d: ((w.get("formats_doc") or {}).get("observed_days")) for d, w in (windows or {}).items()},
         "hot_now": bool(hot_now), "benchmark": benchmark_meta or {}, "generated_ts": int(generated or time.time()),
     }
-    page = niche_ui.PAGE.replace("__TITLE__", _html.escape(title.replace("\u2014", "|"))).replace("__CSS__", niche_ui.CSS)
+    escaped_title = _html.escape(title.replace("\u2014", "|"))
+    head, tail = _page_shell(escaped_title, niche_ui.PAGE, niche_ui.CSS, niche_ui.JS)
+    return "".join((head, _safe_json_for_script(payload), tail))
+
+
+@lru_cache(maxsize=8)
+def _page_shell(escaped_title: str, template: str, css: str, script: str) -> tuple[str, str]:
+    page = template.replace("__TITLE__", escaped_title).replace("__CSS__", css)
     head, tail = page.split("__DATA__")
-    return head + _safe_json_for_script(payload) + tail.replace("__JS__", niche_ui.JS)
+    return head, tail.replace("__JS__", script)
 
 
 def _default_doc(given: Any, measured: Any) -> dict[str, Any] | None:

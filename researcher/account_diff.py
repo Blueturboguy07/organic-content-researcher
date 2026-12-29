@@ -29,6 +29,14 @@ MIN_DRIVER_HITS = 3     # and at least this many hits
 
 _EM_DASH_RE = re.compile(r"\s*[\u2014\u2013]\s*")
 _WORD_RE = re.compile(r"[A-Za-z0-9$%']+")
+_WHITESPACE_RE = re.compile(r"\s+")
+_EXTRA_COMMA_RE = re.compile(r",\s*,")
+_OPENING_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_STYLE_SEPARATOR_RE = re.compile(r"[\s\-]+")
+_SERIES_LABEL_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9\s]{2,32}?)\s*[:|]\s*\S+")
+_JSON_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
+_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
+_DRIVEN_BY_RE = re.compile(r"\bdriven\s+by\b", re.IGNORECASE)
 _NUMBER_TOKEN_RE = re.compile(
     r"(?:\$?\d+(?:[.,]\d+)?[kKmMbBxX%]?|\b(?:three|four|five|six|seven|eight|nine|ten)\b)",
     re.IGNORECASE,
@@ -194,8 +202,8 @@ _STRONG_HOOK_TYPES = {
 def _sanitize_text(text: str) -> str:
     """Strip em/en dashes and normalize whitespace."""
     cleaned = _EM_DASH_RE.sub(", ", str(text or ""))
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    cleaned = re.sub(r",\s*,", ",", cleaned)
+    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+    cleaned = _EXTRA_COMMA_RE.sub(",", cleaned)
     return cleaned
 
 
@@ -278,6 +286,13 @@ def _median(values: list[float]) -> float:
     return float(statistics.median(values))
 
 
+def _median_sorted(values: list[float]) -> float:
+    mid = len(values) // 2
+    if not values:
+        return 0.0
+    return values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+
+
 def _percentile(sorted_vals: list[float], pct: float) -> float:
     if not sorted_vals:
         return 0.0
@@ -325,13 +340,12 @@ def _opening_clause(title: str, text: str) -> str:
     if not primary:
         return ""
     first_line = primary.splitlines()[0].strip()
-    parts = re.split(r"(?<=[.!?])\s+", first_line, maxsplit=1)
+    parts = _OPENING_SPLIT_RE.split(first_line, maxsplit=1)
     return parts[0].strip()
 
 
-def _normalized_prefix(title: str, text: str) -> str:
-    clause = _opening_clause(title, text)
-    words = [w.lower() for w in _WORD_RE.findall(clause) if not w.isdigit()]
+def _normalized_prefix(words: list[str]) -> str:
+    words = [w.lower() for w in words if not w.isdigit()]
     if len(words) < 3:
         return ""
     return " ".join(words[:3])
@@ -353,7 +367,7 @@ def _normalize_visual_style(
         if not isinstance(raw, str) or not raw.strip():
             continue
         low = raw.strip().lower()
-        key = re.sub(r"[\s\-]+", "_", low)
+        key = _STYLE_SEPARATOR_RE.sub("_", low)
         if low in _VISUAL_STYLE_MAP:
             return _VISUAL_STYLE_MAP[low]
         if key in _VISUAL_STYLE_MAP:
@@ -396,7 +410,7 @@ def _normalize_hook_type(
         if not isinstance(raw, str) or not raw.strip():
             continue
         low = raw.strip().lower()
-        key = re.sub(r"[\s\-]+", "_", low)
+        key = _STYLE_SEPARATOR_RE.sub("_", low)
         if low in _HOOK_TYPE_MAP:
             return _HOOK_TYPE_MAP[low]
         if key in _HOOK_TYPE_MAP:
@@ -427,7 +441,9 @@ def extract_reel_features(
     title = str(item.get("title") or "").strip()
     text = str(item.get("text") or "").strip()
     transcript = str(item.get("transcript") or "").strip()
-    desc_meta = _parse_json_dict(item.get("desc_meta"))
+    desc_meta = item.get("desc_meta")
+    if not isinstance(desc_meta, dict):
+        desc_meta = _parse_json_dict(desc_meta)
     combined = " ".join(part for part in (title, text, transcript) if part).strip()
 
     opening = _opening_clause(title, text or transcript)
@@ -463,7 +479,8 @@ def extract_reel_features(
     dur_f = _safe_float(raw_dur)
     duration_s = round(dur_f, 2) if (dur_f is not None and dur_f > 0) else None
 
-    prefix = _normalized_prefix(title, text)
+    # The transcript may provide hook evidence, but series prefixes come from title/caption.
+    prefix = _normalized_prefix(opening_words) if title or text else ""
     has_series_marker = bool(
         _SERIES_MARKER_RE.search(title)
         or _SERIES_MARKER_RE.search(text[:160])
@@ -538,13 +555,14 @@ def _find_recurring_prefixes(items: list[dict[str, Any]]) -> set[str]:
         title = str(it.get("title") or "")
         text = str(it.get("text") or "")
         clause = _opening_clause(title, text)
-        norm_clause = " ".join(w.lower() for w in _WORD_RE.findall(clause))
+        words = _WORD_RE.findall(clause)
+        norm_clause = " ".join(w.lower() for w in words)
         if not norm_clause:
             continue
-        prefix = _normalized_prefix(title, text)
+        prefix = _normalized_prefix(words)
         if prefix:
             prefix_to_clauses.setdefault(prefix, set()).add(norm_clause)
-        sep_match = re.match(r"^\s*([A-Za-z][A-Za-z0-9\s]{2,32}?)\s*[:|]\s*\S+", clause)
+        sep_match = _SERIES_LABEL_RE.match(clause)
         if sep_match and prefix:
             label = " ".join(w.lower() for w in _WORD_RE.findall(sep_match.group(1)))
             if label:
@@ -596,7 +614,7 @@ def partition_account_reels(
 
     total_reels = len(normalized)
     views_sorted = sorted(float(it["views"]) for it in normalized)
-    median_views = round(_median(views_sorted), 1)
+    median_views = round(_median_sorted(views_sorted), 1)
     p25_views = round(_percentile(views_sorted, 25), 1)
     p75_views = round(_percentile(views_sorted, 75), 1)
 
@@ -685,9 +703,9 @@ def partition_account_reels(
     # Within-account bucket contrasts (e.g. winning format 4/6 >= 50K vs dead format 0/8 >= 50K)
     bucket_contrasts: list[dict[str, Any]] = []
     for fk, members in clusters.items():
-        m_views = [float(m["views"]) for m in members]
-        hits = sum(1 for v in m_views if v >= min_viral_views)
-        total_b = len(members)
+        stats = cluster_stats[fk]
+        hits = stats["viral_count"]
+        total_b = stats["count"]
         label = next(
             (str(m.get("format_label") or "").strip() for m in members if m.get("format_label")),
             fk.replace("|", " / ").replace("__", " / ").replace("_", " ").title(),
@@ -699,7 +717,7 @@ def partition_account_reels(
             "hits_50k": hits,
             "hit_rate_50k": round(hits / total_b, 3) if total_b else 0.0,
             "ratio_text": f"{hits}/{total_b}",
-            "median_views": round(_median(m_views), 1),
+            "median_views": stats["median_views"],
             "is_target": fk == resolved_target,
             "is_dead_bucket": hits == 0 and total_b >= 2,
         })
@@ -709,10 +727,10 @@ def partition_account_reels(
 
     has_control_group = len(other_account_reels) >= MIN_CONTROL_REELS
     viral_median_views = round(
-        _median([float(it["views"]) for it in viral_format_reels]), 1
+        _median_sorted([float(it["views"]) for it in viral_format_reels]), 1
     )
     other_median_views = (
-        round(_median([float(it["views"]) for it in other_account_reels]), 1)
+        round(_median_sorted([float(it["views"]) for it in other_account_reels]), 1)
         if other_account_reels
         else None
     )
@@ -1295,7 +1313,7 @@ def _parse_llm_distillation(raw: str, max_points: int) -> tuple[str | None, list
         return None, []
     text = raw.strip()
     # Try JSON object first (including fenced code block)
-    fenced = re.search(r"\{.*\}", text, re.DOTALL)
+    fenced = _JSON_OBJECT_RE.search(text)
     if fenced:
         try:
             obj = json.loads(fenced.group(0))
@@ -1312,7 +1330,7 @@ def _parse_llm_distillation(raw: str, max_points: int) -> tuple[str | None, list
 
     lines = []
     for line in text.splitlines():
-        cleaned = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip()
+        cleaned = _LIST_PREFIX_RE.sub("", line).strip()
         cleaned = _sanitize_text(cleaned)
         if cleaned:
             lines.append(cleaned)
@@ -1481,7 +1499,7 @@ def distill_key_differences(
         try:
             raw_reply = llm_fn(prompt)
             llm_verdict, llm_points = _parse_llm_distillation(raw_reply, cap)
-            causal = any(re.search(r"\bdriven\s+by\b", t, re.IGNORECASE) for t in [llm_verdict or "", *llm_points])
+            causal = any(_DRIVEN_BY_RE.search(t) for t in [llm_verdict or "", *llm_points])
             if llm_points and len(llm_points) >= min(2, cap) and not causal:
                 takeaways = llm_points[:cap]
                 if llm_verdict:
@@ -1632,14 +1650,9 @@ def _load_creator_items_from_conn(
     joins = []
 
     if has_snapshots:
-        select_parts.extend(
-            [
-                "(SELECT s.views FROM snapshots s WHERE s.item_id = i.id ORDER BY s.fetched_at DESC, s.run_id DESC LIMIT 1) AS views",
-                "(SELECT s.likes FROM snapshots s WHERE s.item_id = i.id ORDER BY s.fetched_at DESC, s.run_id DESC LIMIT 1) AS likes",
-                "(SELECT s.comments FROM snapshots s WHERE s.item_id = i.id ORDER BY s.fetched_at DESC, s.run_id DESC LIMIT 1) AS comments",
-                "(SELECT s.shares FROM snapshots s WHERE s.item_id = i.id ORDER BY s.fetched_at DESC, s.run_id DESC LIMIT 1) AS shares",
-                "(SELECT s.saves FROM snapshots s WHERE s.item_id = i.id ORDER BY s.fetched_at DESC, s.run_id DESC LIMIT 1) AS saves",
-            ]
+        select_parts.append(
+            "(SELECT s.views FROM snapshots s WHERE s.item_id = i.id "
+            "ORDER BY s.fetched_at DESC, s.run_id DESC LIMIT 1) AS views"
         )
     else:
         select_parts.append("NULL AS views")

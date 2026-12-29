@@ -10,6 +10,7 @@ Pure Python standard library only. Deterministic: no network, no external ML dep
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -29,6 +30,7 @@ MIN_CROSS_CREATOR_EPISODES = 3
 MIN_HIT_RATE_50K = 0.60
 MAX_EXAMPLES_PER_FORMAT = 6
 SCHEMA = "formats/1"
+_WHITESPACE_RE = re.compile(r"\s+")
 
 _VALID_VLM_VISUALS = frozenset({
     "talking head",
@@ -290,7 +292,7 @@ def _parse_opt_number(val) -> float | None:
 
 def _norm_creator_key(author: str | None, item_id: str) -> str:
     if isinstance(author, str):
-        cleaned = re.sub(r"\s+", " ", author.strip()).lstrip("@").strip().lower()
+        cleaned = _WHITESPACE_RE.sub(" ", author.strip()).lstrip("@").strip().lower()
         if cleaned:
             return cleaned
     return f"unknown:{item_id}"
@@ -299,7 +301,7 @@ def _norm_creator_key(author: str | None, item_id: str) -> str:
 def _display_creator(author: str | None) -> str:
     if not isinstance(author, str):
         return ""
-    cleaned = re.sub(r"\s+", " ", author.strip())
+    cleaned = _WHITESPACE_RE.sub(" ", author.strip())
     return cleaned
 
 
@@ -322,7 +324,7 @@ def _extract_visual(item: dict) -> str | None:
             candidates.append(d.get("visual"))
     for cand in candidates:
         if isinstance(cand, str):
-            norm = re.sub(r"\s+", " ", cand.strip().lower())
+            norm = _WHITESPACE_RE.sub(" ", cand.strip().lower())
             if norm:
                 return norm
     return None
@@ -542,6 +544,28 @@ def _format_label_for(archetype: str, hook_pattern: str | None) -> str:
     return f"{hook_disp} ({arch_disp})"
 
 
+def _format_inputs(item: dict) -> tuple[str | None, str, float | None, str, dict | None]:
+    visual = _extract_visual(item)
+    full_text = _extract_full_text(item)
+    duration_s = _extract_duration(item)
+    author = _display_creator(item.get("author") or item.get("creator") or item.get("channel"))
+
+    meta = item.get("desc") if isinstance(item.get("desc"), dict) else None
+    if meta is not None and visual is None:
+        meta = None  # a description that saw no frames proves nothing about the picture
+    return visual, full_text, duration_s, author, meta
+
+
+def _is_excluded_for_discovery(item: dict) -> bool:
+    """Check the exclusion gate for a library-mode video that has no reading."""
+    visual, text, duration, author, meta = _format_inputs(item)
+    excluded, _ = archetypes.detect_excluded_format(visual, text, duration, author=author or None, desc_meta=meta)
+    if excluded and visual in archetypes.B_ROLL_EDIT_VISUALS and (meta or {}).get("is_original_creator") is not False:
+        # As in the fingerprint, allow original edit-led videos when the caption itself passes.
+        excluded, _ = archetypes.detect_excluded_format(None, text, duration, author=author or None)
+    return excluded
+
+
 def extract_format_fingerprint(item: dict) -> dict:
     """Extract canonical structural format fingerprint from a video item dict.
 
@@ -552,20 +576,12 @@ def extract_format_fingerprint(item: dict) -> dict:
     if not isinstance(item, dict):
         raise TypeError("item must be a dict")
 
-    visual = _extract_visual(item)
-    full_text = _extract_full_text(item)
-    duration_s = _extract_duration(item)
-    author = _display_creator(item.get("author") or item.get("creator") or item.get("channel"))
-
-    meta = item.get("desc") if isinstance(item.get("desc"), dict) else None
-    if meta is not None and visual is None:
-        meta = None  # a description that saw no frames proves nothing about the picture
-    is_excl, excl_reason = archetypes.detect_excluded_format(
-        visual, full_text, duration_s, author=author or None, desc_meta=meta
-    )
+    visual, full_text, duration_s, author, meta = _format_inputs(item)
     cls = archetypes.classify_item_archetype(
         visual, full_text, duration_s, author=author or None, desc_meta=meta
     )
+    is_excl = cls["excluded"]
+    excl_reason = cls["excluded_reason"]
     if visual in archetypes.B_ROLL_EDIT_VISUALS and not cls.get("verified"):
         # A montage is only junk when its own text or author says so. Otherwise it is an edit-led format.
         junk, _ = archetypes.detect_excluded_format(None, full_text, duration_s, author=author or None)
@@ -576,9 +592,6 @@ def extract_format_fingerprint(item: dict) -> dict:
     if visual == "talking head" and cls.get("archetype") == "viral_clip" and not _RECORDED_TALK_RE.search(_OWN_INTERVIEW_RE.sub(" ", full_text)):
         cls = {**cls, "archetype": "talking_head", "submode": None,
                "verification_reason": "frames show one speaker, and no words name a recorded conversation"}
-    if cls.get("excluded") and not is_excl:
-        is_excl = True
-        excl_reason = str(cls.get("excluded_reason") or "excluded")
 
     archetype = str(cls.get("archetype") or "talking_head")
     if archetype not in (*archetypes.CONCRETE_ARCHETYPES, archetypes.B_ROLL_EDIT):
@@ -706,7 +719,7 @@ def compute_consistency_score(
 
     s_views = sorted(clean_views)
     floor_v = max(1.0, float(min_views))
-    hit_count = sum(1 for v in s_views if v >= floor_v)
+    hit_count = n - bisect_left(s_views, floor_v)
     hit_rate_50k = hit_count / n
 
     median_views = _percentile(s_views, 0.50)
@@ -1130,9 +1143,12 @@ def discover_formats(
             stats["rejected_stale"] += 1
             continue
         age_days = max(0.0, (now_epoch - pub_ts) / 86400.0)
+        read = isinstance(raw_item.get("structure"), dict)
+        # Unread videos have no library key and cannot contribute to a library cluster.
+        exclusion_only = by_library and not read and fingerprints is None
         if age_days > eff_max_age:
             stats["rejected_stale"] += 1
-            if age_days <= MAX_ALLOWED_AGE_DAYS:
+            if age_days <= MAX_ALLOWED_AGE_DAYS and not exclusion_only:
                 old = fingerprint_of(raw_item)
                 if old["verified"] and not old["excluded"]:
                     shown = _display_creator(raw_item.get("author") or raw_item.get("creator") or raw_item.get("channel"))
@@ -1142,10 +1158,16 @@ def discover_formats(
         ages.append(age_days)
 
         # 2. Structural fingerprint + slop & verification gates
-        fp = fingerprint_of(raw_item)
-        read = isinstance(raw_item.get("structure"), dict)
         in_fair = str(raw_item.get("id") or "") in fair
         unknown = evidence.hit_unknown(raw_item, eff_min_views)
+        if exclusion_only:
+            excluded = _is_excluded_for_discovery(raw_item)
+            if in_fair:
+                platform = str(raw_item.get("platform") or "").lower()
+                fair_seen.setdefault(platform, []).append(not unknown and excluded)
+            stats["rejected_slop" if excluded else "not_read"] += 1
+            continue
+        fp = fingerprint_of(raw_item)
         if in_fair:
             platform = str(raw_item.get("platform") or "").lower()
             checked = not unknown and (fp["excluded"] or (read if by_library else fp["vlm_verified"] or fp["verified"]))
@@ -1230,8 +1252,12 @@ def discover_formats(
             if not group:
                 continue
         by_creator: dict[str, list[dict]] = {}
+        wins_by_creator: dict[str, int] = {}
         for e in group:
-            by_creator.setdefault(e["creator_key"], []).append(e)
+            creator = e["creator_key"]
+            by_creator.setdefault(creator, []).append(e)
+            if e["views"] >= eff_min_views:
+                wins_by_creator[creator] = wins_by_creator.get(creator, 0) + 1
 
         # Evaluate single-creator series qualification within this format_key
         qualifying_series: dict[str, dict] = {}
@@ -1245,22 +1271,21 @@ def discover_formats(
         # the cohort of winning creators (creators who hit >=50K with >=60% personal
         # consistency on this format, preventing unrelated 1K-view accounts in a large
         # global DB from drowning out a real transferable cross-creator niche format).
-        winning_creators = {
-            e["creator_key"] for e in group if e["views"] >= eff_min_views
-        }
-        total_winners = sum(1 for e in group if e["views"] >= eff_min_views)
+        total_winners = sum(wins_by_creator.values())
         group_metrics = _score_entries(group, eff_max_age, eff_min_views)
 
         cross_qualified = (
-            len(winning_creators) >= MIN_CROSS_CREATOR_ACCOUNTS
+            len(wins_by_creator) >= MIN_CROSS_CREATOR_ACCOUNTS
             and total_winners >= MIN_CROSS_CREATOR_EPISODES
             and group_metrics["is_consistent_format"]
         )
 
+        steady = {
+            creator for creator, wins in wins_by_creator.items()
+            if wins / len(by_creator[creator]) >= MIN_HIT_RATE_50K
+        }
         if by_library:
-            wins = [e for e in group if e["views"] >= eff_min_views]
-            steady = {c for c, es in by_creator.items() if sum(e["views"] >= eff_min_views for e in es) / len(es) >= MIN_HIT_RATE_50K}
-            steady_wins = sum(1 for e in wins if e["creator_key"] in steady)
+            steady_wins = sum(wins_by_creator[creator] for creator in steady)
             if cross_qualified or (len(steady) >= MIN_CROSS_CREATOR_ACCOUNTS and steady_wins >= MIN_CROSS_CREATOR_EPISODES):
                 discovered.append(
                     _build_format_cluster(
@@ -1293,15 +1318,9 @@ def discover_formats(
 
         # Winning-creator cohort check: >=2 distinct creators who each consistently clear
         # >=50K on this exact format_key (personal hit rate >= 0.60), with >=3 total winners.
-        cohort_creators = {
-            ckey
-            for ckey, c_entries in by_creator.items()
-            if sum(1 for e in c_entries if e["views"] >= eff_min_views) >= 1
-            and (sum(1 for e in c_entries if e["views"] >= eff_min_views) / len(c_entries)) >= MIN_HIT_RATE_50K
-        }
-        if len(cohort_creators) >= MIN_CROSS_CREATOR_ACCOUNTS:
-            cohort_entries = [e for e in group if e["creator_key"] in cohort_creators]
-            cohort_winners = sum(1 for e in cohort_entries if e["views"] >= eff_min_views)
+        if len(steady) >= MIN_CROSS_CREATOR_ACCOUNTS:
+            cohort_entries = [e for e in group if e["creator_key"] in steady]
+            cohort_winners = sum(wins_by_creator[creator] for creator in steady)
             cohort_metrics = _score_entries(cohort_entries, eff_max_age, eff_min_views)
             if cohort_winners >= MIN_CROSS_CREATOR_EPISODES and cohort_metrics["is_consistent_format"]:
                 mode = "hybrid_series_and_niche" if qualifying_series else "cross_creator_format"
@@ -1316,7 +1335,7 @@ def discover_formats(
                         window_days=eff_max_age, split_days=split, known_before=before.get(format_key), proof=proof,
                     )
                 )
-                leftover = [e for e in group if e["creator_key"] not in cohort_creators]
+                leftover = [e for e in group if e["creator_key"] not in steady]
                 _reject_entries(leftover)
                 continue
 
@@ -1447,8 +1466,10 @@ def load_items_from_db(db) -> list[dict]:
             continue
         prior = descriptions.get(iid) or {}
         seen = prior.get("frames") is None or (_is_finite_num(prior["frames"]) and prior["frames"] > 0)
-        old = {k: v for k, v in prior.get("data", {}).items() if k != "format_visual"} if seen else {}
-        descriptions[iid] = {"data": {**old, **{k: v for k, v in reading.items() if k != "format"}}, "frames": frames}
+        data = prior.get("data", {}) if seen else {}
+        data.pop("format_visual", None)
+        data.update((k, v) for k, v in reading.items() if k != "format")
+        descriptions[iid] = {"data": data, "frames": frames}
 
     edits: dict[str, dict] = {}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='edit_signals'").fetchone():
@@ -1555,14 +1576,16 @@ def discover_formats_from_db(
             _acct_diff = None
         if _acct_diff is not None:
             for cluster in doc["formats"]:
-                seen_pairs: list[tuple[str, str]] = []
+                lead_pairs: dict[tuple[str, str], str] = {}
                 for ex in (cluster.get("examples") or []):
                     pl = str(ex.get("platform") or "").strip().lower()
                     au = str(ex.get("author") or "").strip()
-                    if pl and au and (pl, au.lower()) not in [(p, a.lower()) for p, a in seen_pairs]:
-                        seen_pairs.append((pl, au))
+                    if pl and au:
+                        lead_pairs.setdefault((pl, au.lower()), au)
+                        if len(lead_pairs) == 4:
+                            break
                 best_diff = None
-                for lead_plat, lead_creator in seen_pairs[:4]:
+                for (lead_plat, _), lead_creator in lead_pairs.items():
                     try:
                         cand = _acct_diff.analyze_account_from_db(
                             db,

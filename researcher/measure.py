@@ -1,4 +1,5 @@
 """Stage 3. Performance from fetched numbers only. No LLM."""
+from bisect import bisect_right
 import json, math, os, re, statistics
 from . import archetypes, db as D, recency
 from .evidence import is_at_least
@@ -18,9 +19,26 @@ who what when where why how than then more most up out off us vs via just now ca
 
 def _pct(values):
     """value -> percentile rank in 0..1 among the list."""
-    s = sorted(values)
-    n = len(s)
-    return lambda v: (sum(1 for x in s if x <= v) / n) if n else 0.0
+    # NaNs contribute to the denominator but never compare <= to any value.
+    ordered = []
+    n = 0
+    for value in values:
+        n += 1
+        if value == value:
+            ordered.append(value)
+    ordered.sort()
+    return lambda v: bisect_right(ordered, v) / n if n and v == v else 0.0
+
+
+def _median_without_index(ordered: list[float], index: int | None) -> float:
+    """Median of a nonempty sorted baseline with one known position omitted."""
+    count = len(ordered) - (index is not None)
+    mid = count // 2
+    upper = ordered[mid + (index is not None and index <= mid)]
+    if count % 2:
+        return upper
+    lower = ordered[mid - 1 + (index is not None and index < mid)]
+    return (lower + upper) / 2
 
 
 def _norm_author(author) -> str:
@@ -53,15 +71,11 @@ def _creator_size_tier(followers: int | None) -> str:
     return "macro"
 
 
-def _detect_item_archetype(row, desc_dict: dict | None = None) -> str:
+def _detect_item_archetype(row, desc_dict: dict | None = None, *, extra: dict | None = None) -> str:
     desc = desc_dict if isinstance(desc_dict, dict) else {}
-    ex_raw = row["extra"] if "extra" in row.keys() else "{}"
-    try:
-        ex = json.loads(ex_raw or "{}")
-    except Exception:
-        ex = {}
-    if not isinstance(ex, dict):
-        ex = {}
+    if extra is None:
+        extra = _json_dict(row["extra"] if "extra" in row.keys() else None)
+    ex = extra or {}
     visual = (
         desc.get("format_visual")
         or desc.get("format_label")
@@ -101,19 +115,30 @@ def _detect_item_archetype(row, desc_dict: dict | None = None) -> str:
     return str(res.get("archetype") or "talking_head")
 
 
-def _stored_archetype_views(db, run_id) -> tuple[dict[str, str], dict[tuple[str, str, str], list[tuple[str, float]]]]:
-    """Classify stored videos up to run_id and bucket dated/viewed counts by (platform, author, archetype)."""
-    desc_by_id: dict[str, dict] = {}
+def _json_dict(raw) -> dict | None:
     try:
-        for drow in db.execute("SELECT item_id, data FROM descriptions").fetchall():
-            try:
-                parsed = json.loads(drow["data"] or "{}")
-                if isinstance(parsed, dict):
-                    desc_by_id[drow["item_id"]] = parsed
-            except Exception:
-                continue
+        extra = json.loads(raw or "{}")
     except Exception:
-        desc_by_id = {}
+        return None
+    return extra if isinstance(extra, dict) else None
+
+
+def _stored_archetype_views(db, run_id, active_rows):
+    """Classify scored items and the measured peers that can contribute to their baselines."""
+    active_ids = {row["id"] for row in active_rows}
+    authors = {
+        (row["platform"], key)
+        for row in active_rows
+        if (author := _norm_author(row["author"]))
+        for key in (author, author + " (free)")
+    }
+    descriptions = {}
+    try:
+        descriptions = {
+            row["item_id"]: row["data"] for row in db.execute("SELECT item_id, data FROM descriptions")
+        }
+    except Exception:
+        pass
 
     q = """
         SELECT i.id, i.platform, i.author, i.title, i.text, i.published_at, i.duration, i.extra,
@@ -129,20 +154,34 @@ def _stored_archetype_views(db, run_id) -> tuple[dict[str, str], dict[tuple[str,
     """
     arch_by_id: dict[str, str] = {}
     buckets: dict[tuple[str, str, str], list[tuple[str, float]]] = {}
-    for row in db.execute(q, (run_id, run_id)).fetchall():
-        arch = _detect_item_archetype(row, desc_by_id.get(row["id"]))
-        arch_by_id[row["id"]] = arch
+    extras: dict[str, dict] = {}
+    for row in db.execute(q, (run_id, run_id)):
+        iid = row["id"]
+        platform = row["platform"]
         akey = _norm_author(row["author"])
         v = row["eff_views"]
-        if (
-            akey
+        is_peer = (
+            bool(akey)
+            and ((platform, akey) in authors or (platform, akey + " (free)") in authors)
             and row["published_at"] is not None
-            and v is not None
-            and not isinstance(v, bool)
             and isinstance(v, (int, float))
-        ):
-            buckets.setdefault((row["platform"], akey + _basis(v, row["extra"]), arch), []).append((row["id"], float(v)))
-    return arch_by_id, buckets
+            and not isinstance(v, bool)
+        )
+        if iid not in active_ids and not is_peer:
+            continue
+        raw_extra = row["extra"]
+        extra = _json_dict(raw_extra)
+        raw_desc = descriptions.get(iid)
+        desc = _json_dict(raw_desc) if raw_desc else None
+        arch = _detect_item_archetype(row, desc, extra=extra or {})
+        if iid in active_ids:
+            arch_by_id[iid] = arch
+            if extra is not None:
+                extras[iid] = extra
+        if is_peer:
+            basis = _basis(v, raw_extra, parsed=extra)
+            buckets.setdefault((platform, akey + basis, arch), []).append((iid, float(v)))
+    return arch_by_id, buckets, extras
 
 
 BREAKOUT_MIN_VIEWS = 50_000
@@ -238,11 +277,13 @@ def _stored_ig_views_by_author(db, run_id) -> dict[str, list[float]]:
     return by_author
 
 
-def _basis(views, extra) -> str:
+def _basis(views, extra, *, parsed: dict | None = None) -> str:
     """Free Instagram counts are lower than paid ones, so the two are never compared with each other (IG5)."""
     if '"free_views"' not in (extra or ""):
         return ""
-    return " (free)" if is_at_least(views, json.loads(extra)) else ""
+    if parsed is None:
+        parsed = json.loads(extra)
+    return " (free)" if is_at_least(views, parsed) else ""
 
 
 def _coerce_reel_for_upsert(reel: dict, fallback_author: str) -> dict | None:
@@ -290,8 +331,10 @@ def _ig_channel_baseline(views, author_views: list[float]):
     """Compute exact (outlier, baseline_median, baseline_n, outlier_basis) when >= 5 reels exist."""
     if len(author_views) < MIN_IG_BASELINE_VIDEOS:
         return None, None, 0, None
-    med = statistics.median(author_views)
-    bn = len(author_views)
+    return _ig_baseline_details(views, statistics.median(author_views), len(author_views))
+
+
+def _ig_baseline_details(views, med, bn):
     outlier = views / max(med, 100)
     if med < 100:
         basis = f"views / 100, because the median of the account's last {bn} Reels is only {int(med)}"
@@ -302,8 +345,20 @@ def _ig_channel_baseline(views, author_views: list[float]):
 
 def videos(db, run_id, *, fetch_ig_baselines: bool = False, ig_baseline_limit: int = 0):
     t = now()
-    rows = db.execute("""SELECT i.*, s.views, s.likes, s.comments, s.shares, s.saves, s.fetched_at FROM items i
-                         JOIN snapshots s ON s.item_id=i.id AND s.run_id=? WHERE i.kind='video'""", (run_id,)).fetchall()
+    # Keep the previous-snapshot ordering when views are missing or times tie.
+    current_sql = """
+        SELECT i.*, s.views, s.likes, s.comments, s.shares, s.saves, s.fetched_at,
+               prev.views AS previous_views, prev.fetched_at AS previous_fetched_at
+        FROM items i
+        JOIN snapshots s ON s.item_id = i.id AND s.run_id = ?
+        LEFT JOIN snapshots prev ON prev.item_id = i.id AND prev.run_id = (
+            SELECT p.run_id FROM snapshots p
+            WHERE p.item_id = i.id AND p.run_id < s.run_id AND p.views IS NOT NULL
+            ORDER BY p.fetched_at DESC LIMIT 1
+        )
+        WHERE i.kind = 'video'
+    """
+    rows = db.execute(current_sql, (run_id,)).fetchall()
 
     ig_views = _stored_ig_views_by_author(db, run_id)
     want_ig_fetch = bool(
@@ -334,51 +389,67 @@ def videos(db, run_id, *, fetch_ig_baselines: bool = False, ig_baseline_limit: i
             if any_upserted:
                 db.commit()
                 ig_views = _stored_ig_views_by_author(db, run_id)
-                rows = db.execute(
-                    """SELECT i.*, s.views, s.likes, s.comments, s.shares, s.saves, s.fetched_at FROM items i
-                       JOIN snapshots s ON s.item_id=i.id AND s.run_id=? WHERE i.kind='video'""",
-                    (run_id,),
-                ).fetchall()
+                rows = db.execute(current_sql, (run_id,)).fetchall()
 
-    arch_by_id, arch_buckets = _stored_archetype_views(db, run_id)
-
-    medians = {}
+    active = []
+    tiktok_views = {}
     for r in rows:
-        if r["platform"] == "tiktok" and r["views"] is not None:
-            medians.setdefault(r["author"], []).append(r["views"])
+        v = r["views"]
+        if v is None:
+            continue
+        if r["platform"] == "tiktok":
+            tiktok_views.setdefault(r["author"], []).append(v)
+        if r["published_at"] is not None:
+            age = max((t - r["published_at"]) / 86400, 0.25)
+            if age <= MAX_AGE_DAYS:
+                active.append((r, age))
+
+    arch_by_id, arch_buckets, extras = _stored_archetype_views(db, run_id, [row for row, _ in active])
+    arch_baselines = {}
+    for key, entries in arch_buckets.items():
+        entries.sort(key=lambda entry: entry[1])
+        arch_baselines[key] = ([views for _, views in entries], {iid: i for i, (iid, _) in enumerate(entries)})
+
+    tiktok_baselines = {}
+    for author, values in tiktok_views.items():
+        if len(values) > 3:
+            values.sort()
+            tiktok_baselines[author] = (values, {value: i for i, value in enumerate(values)})
+
+    ig_baselines = {
+        author: (statistics.median(values), len(values))
+        for author, values in ig_views.items() if len(values) >= MIN_IG_BASELINE_VIDEOS
+    }
     raw = {}
-    for r in rows:
-        if r["views"] is None or r["published_at"] is None:
-            continue
-        age = max((t - r["published_at"]) / 86400, 0.25)
-        if age > MAX_AGE_DAYS:
-            continue
+    for r, age in active:
         parts = {"age_days": round(age, 1)}
         v = r["views"]
+        iid = r["id"]
+        akey = _norm_author(r["author"])
+        basis_key = akey + _basis(v, r["extra"], parsed=extras.get(iid)) if akey else ""
         if r["platform"] == "tiktok":
-            others = list(medians.get(r["author"], []))
-            if v in others:
-                others.remove(v)
-            if len(others) >= 3:
-                med = statistics.median(others)
+            baseline = tiktok_baselines.get(r["author"])
+            if baseline is not None:
+                ordered, positions = baseline
+                n = len(ordered) - 1
+                med = _median_without_index(ordered, positions[v])
                 parts["outlier"] = v / max(med, 100)
-                parts["baseline_n"] = len(others)
+                parts["baseline_n"] = n
                 parts["baseline_median"] = med
                 if med < 100:
-                    parts["outlier_basis"] = f"views / 100, because the median of {len(others)} other videos of the account is only {int(med)}"
+                    parts["outlier_basis"] = f"views / 100, because the median of {n} other videos of the account is only {int(med)}"
                 else:
-                    parts["outlier_basis"] = f"views / median views of {len(others)} other videos of the account ({int(med)})"
+                    parts["outlier_basis"] = f"views / median views of {n} other videos of the account ({int(med)})"
         elif r["platform"] == "instagram":
-            akey = _norm_author(r["author"])
-            author_vals = ig_views.get(akey + _basis(v, r["extra"]), []) if akey else []
-            outlier, med, bn, basis = _ig_channel_baseline(v, author_vals)
-            if outlier is not None:
+            baseline = ig_baselines.get(basis_key)
+            if baseline is not None:
+                outlier, med, bn, basis = _ig_baseline_details(v, *baseline)
                 parts["outlier"] = outlier
                 parts["baseline_n"] = bn
                 parts["baseline_median"] = med
                 parts["outlier_basis"] = basis
             else:
-                ex = json.loads(r["extra"] or "{}")
+                ex = extras[iid] if iid in extras else json.loads(r["extra"] or "{}")
                 if ex.get("channel_median") is not None and (ex.get("channel_count") or 0) >= MIN_IG_BASELINE_VIDEOS:
                     med = ex["channel_median"]
                     bn = int(ex["channel_count"])
@@ -390,7 +461,7 @@ def videos(db, run_id, *, fetch_ig_baselines: bool = False, ig_baseline_limit: i
                     else:
                         parts["outlier_basis"] = f"views / median views of the account's last {bn} Reels ({int(med)})"
         elif r["platform"] == "youtube":
-            ex = json.loads(r["extra"] or "{}")
+            ex = extras[iid] if iid in extras else json.loads(r["extra"] or "{}")
             if ex.get("channel_median") is not None and (ex.get("channel_count") or 0) >= 4:
                 med = ex["channel_median"]
                 parts["outlier"] = v / max(med, 100)
@@ -406,27 +477,28 @@ def videos(db, run_id, *, fetch_ig_baselines: bool = False, ig_baseline_limit: i
         eng = sum(x or 0 for x in (r["likes"], r["comments"], r["shares"], r["saves"]))
         if v > 0 and r["likes"] is not None:
             parts["engagement"] = eng / v
-        prev = db.execute("SELECT views, fetched_at FROM snapshots WHERE item_id=? AND run_id<? AND views IS NOT NULL "
-                          "ORDER BY fetched_at DESC LIMIT 1", (r["id"], run_id)).fetchone()
-        if prev and r["fetched_at"] - prev["fetched_at"] >= 1200 and v >= prev["views"]:
-            hours = (r["fetched_at"] - prev["fetched_at"]) / 3600
-            parts["velocity"] = (v - prev["views"]) / hours
+        previous_views = r["previous_views"]
+        if previous_views is not None and r["fetched_at"] - r["previous_fetched_at"] >= 1200 and v >= previous_views:
+            hours = (r["fetched_at"] - r["previous_fetched_at"]) / 3600
+            parts["velocity"] = (v - previous_views) / hours
             parts["velocity_hours"] = round(hours, 2)
 
-        detected_arch = arch_by_id.get(r["id"]) or _detect_item_archetype(r)
+        detected_arch = arch_by_id.get(iid) or _detect_item_archetype(r)
         parts["detected_archetype"] = detected_arch
-        akey = _norm_author(r["author"])
-        arch_entries = arch_buckets.get((r["platform"], akey + _basis(v, r["extra"]), detected_arch), []) if akey else []
-        arch_others = [bv for bid, bv in arch_entries if bid != r["id"]]
+        arch_baseline = arch_baselines.get((r["platform"], basis_key, detected_arch))
         arch_baseline_n = None
         arch_baseline_median = None
         arch_outlier = None
-        if len(arch_others) >= MIN_ARCHETYPE_BASELINE_VIDEOS:
-            arch_med = statistics.median(arch_others)
-            if arch_med >= MIN_ARCHETYPE_BASELINE_MEDIAN:
-                arch_baseline_n = len(arch_others)
-                arch_baseline_median = arch_med
-                arch_outlier = round(v / arch_med, 4)
+        if arch_baseline is not None:
+            ordered, positions = arch_baseline
+            position = positions.get(iid)
+            n = len(ordered) - (position is not None)
+            if n >= MIN_ARCHETYPE_BASELINE_VIDEOS:
+                arch_med = _median_without_index(ordered, position)
+                if arch_med >= MIN_ARCHETYPE_BASELINE_MEDIAN:
+                    arch_baseline_n = n
+                    arch_baseline_median = arch_med
+                    arch_outlier = round(v / arch_med, 4)
         parts["archetype_baseline_n"] = arch_baseline_n
         parts["archetype_baseline_median"] = arch_baseline_median
         parts["archetype_outlier"] = arch_outlier
@@ -457,8 +529,11 @@ def videos(db, run_id, *, fetch_ig_baselines: bool = False, ig_baseline_limit: i
     return len(raw)
 
 
+_STORY_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'’.-]*[a-z0-9]|[a-z0-9]")
+
+
 def _tokens(s):
-    return {w for w in re.findall(r"[a-z0-9][a-z0-9'’.-]*[a-z0-9]|[a-z0-9]", (s or "").lower()) if len(w) >= 3 and w not in STOP}
+    return {w for w in _STORY_TOKEN_RE.findall((s or "").lower()) if len(w) >= 3 and w not in STOP}
 
 
 def stories(db, run_id):
@@ -469,8 +544,7 @@ def stories(db, run_id):
     rows = [r for r in rows if not r["published_at"] or t - r["published_at"] < 7 * 86400]
     hn_pct = _pct([r["points"] or 0 for r in rows if r["platform"] == "hackernews"])
 
-    def signal(r):
-        ex = json.loads(r["extra"] or "{}")
+    def signal(r, ex):
         if r["platform"] == "hackernews":
             return 0.9 * hn_pct(r["points"] or 0)
         if r["platform"] == "googlenews":
@@ -492,14 +566,14 @@ def stories(db, run_id):
         best = None
         for c in clusters:
             inter = len(tk & c["tokens"])
-            jac = inter / max(len(tk | c["tokens"]), 1)
+            jac = inter / max(len(tk) + len(c["tokens"]) - inter, 1)
             if jac >= 0.45 or inter >= 5 or (term and term <= c["tokens"]):
                 best = c
                 break
         if best is None:
             best = {"tokens": set(tk), "members": []}
             clusters.append(best)
-        best["members"].append((r, signal(r)))
+        best["members"].append((r, signal(r, ex)))
         best["tokens"] |= term
 
     db.execute("DELETE FROM stories WHERE run_id=?", (run_id,))

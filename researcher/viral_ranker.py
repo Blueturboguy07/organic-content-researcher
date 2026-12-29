@@ -11,6 +11,7 @@ Target Archetypes:
 """
 from __future__ import annotations
 
+from collections import deque
 import copy
 import inspect
 import json
@@ -184,6 +185,11 @@ _HASHTAG_RE = re.compile(r"#[A-Za-z0-9_]+")
 _EMOJI_RE = re.compile(r"[\U0001F1E6-\U0001F1FF\U0001F300-\U0001FAFF\u2600-\u27BF\u2B50]")
 _ALL_CAPS_WORD_RE = re.compile(r"\b[A-Z]{3,}\b")
 _MULTI_PUNCT_RE = re.compile(r"[!?]{3,}")
+_NUMERIC_MARKER_RE = re.compile(r"[$€£%xX]|\b\d")
+_BENIGN_ACRONYMS = frozenset({
+    "AI", "API", "UI", "UX", "CEO", "SAAS", "UGC", "B2B", "SQL", "CSS",
+    "LLM", "GPU", "CPU", "IOS", "AWS", "ROI", "PAS", "POV",
+})
 
 _CONCRETE_NUMBER_RE = re.compile(
     r"[$€£]\s*\d[\d,]*(?:\.\d+)?\s*[kKmMbB]?"
@@ -401,11 +407,8 @@ def _tokenize_words(text: str) -> list[str]:
     if not text:
         return []
     no_commas = _COMMA_DIGIT_RE.sub("", text) if "," in text else text
-    return [
-        t.replace("’", "'").replace("‘", "'").lower().strip("'.")
-        for t in _WORD_TOKEN_RE.findall(no_commas)
-        if t.strip("'.")
-    ]
+    # The pattern permits apostrophes only inside a token, and only the right curly form.
+    return [t.replace("’", "'").lower() for t in _WORD_TOKEN_RE.findall(no_commas)]
 
 
 # ---------- Bundle Unpacking Helpers (Graceful Partial/Full Multimodal Support) ----------
@@ -888,15 +891,22 @@ def _extract_viral_features_with_ctx(
     spoken = _extract_spoken_info(bundle, duration_s)
 
     title_tokens = _tokenize_words(clean_title)
-    full_tokens = _tokenize_words(clean_full)
+    full_tokens = title_tokens if clean_full == clean_title else _tokenize_words(clean_full)
     spoken_hook_tokens = _tokenize_words(spoken["hook_0_5"])
-    spoken_full_tokens = _tokenize_words(spoken["full_text"])
+    spoken_full_tokens = (
+        spoken_hook_tokens if spoken["full_text"] == spoken["hook_0_5"]
+        else _tokenize_words(spoken["full_text"])
+    )
+    title_token_set = set(title_tokens)
+    title_first_14 = set(title_tokens[:14])
+    spoken_hook_token_set = set(spoken_hook_tokens)
 
     lex_text = clean_title if clean_title else clean_full
     lex_lower = lex_text.lower()
     all_text = " ".join(p for p in (clean_full, spoken["full_text"]) if p)
     all_lower = all_text.lower()
-    all_token_set = set(full_tokens) | set(spoken_full_tokens)
+    all_token_set = set(full_tokens)
+    all_token_set.update(spoken_full_tokens)
     hook_token_set = set(title_tokens[:16]) | set(spoken_hook_tokens[:16])
 
     # --- Group 1: Hook & Lexical Structure (10) ---
@@ -913,15 +923,15 @@ def _extract_viral_features_with_ctx(
         title_optimal_len = _clamp(1.0 - (wc - 14) / 12.0)
 
     if _CONCRETE_NUMBER_RE.search(lex_text) or (
-        set(title_tokens) & _SPOKEN_NUMBER_WORDS
+        title_token_set & _SPOKEN_NUMBER_WORDS
     ):
-        has_concrete_number = 1.0 if re.search(r"[$€£%xX]|\b\d", lex_text) else 0.75
-    elif _CONCRETE_NUMBER_RE.search(clean_full):
+        has_concrete_number = 1.0 if _NUMERIC_MARKER_RE.search(lex_text) else 0.75
+    elif lex_text != clean_full and _CONCRETE_NUMBER_RE.search(clean_full):
         has_concrete_number = 0.65
     else:
         has_concrete_number = 0.0
 
-    contrarian_title_hits = len(set(title_tokens[:14]) & _CONTRARIAN_WORDS)
+    contrarian_title_hits = len(title_first_14 & _CONTRARIAN_WORDS)
     contrarian_any_hits = len(all_token_set & _CONTRARIAN_WORDS)
     if contrarian_title_hits >= 2:
         contrarian_or_negation_hook = 1.0
@@ -935,7 +945,7 @@ def _extract_viral_features_with_ctx(
     curiosity_score = 0.0
     if any(p in lex_lower for p in _CURIOSITY_PHRASES):
         curiosity_score += 0.65
-    curiosity_hits = len(set(title_tokens[:14]) & _CURIOSITY_WORDS)
+    curiosity_hits = len(title_first_14 & _CURIOSITY_WORDS)
     if curiosity_hits >= 1:
         curiosity_score += min(0.55, 0.35 + 0.20 * (curiosity_hits - 1))
     if "?" in clean_title:
@@ -944,7 +954,7 @@ def _extract_viral_features_with_ctx(
         curiosity_score += 0.35
     curiosity_gap_marker = _clamp(curiosity_score)
 
-    you_title = len(set(title_tokens) & _SECOND_PERSON_WORDS)
+    you_title = len(title_token_set & _SECOND_PERSON_WORDS)
     you_all = len(all_token_set & _SECOND_PERSON_WORDS)
     if you_title >= 1:
         second_person_you = _clamp(0.75 + 0.25 * min(you_title - 1, 1))
@@ -956,7 +966,7 @@ def _extract_viral_features_with_ctx(
     fp_score = 0.0
     if any(p in all_lower for p in _FIRST_PERSON_PHRASES):
         fp_score += 0.75
-    if set(title_tokens) & _FIRST_PERSON_WORDS:
+    if title_token_set & _FIRST_PERSON_WORDS:
         fp_score += 0.45
     elif all_token_set & _FIRST_PERSON_WORDS:
         fp_score += 0.25
@@ -987,11 +997,10 @@ def _extract_viral_features_with_ctx(
     cb_penalty = 0.0
     caps_words = _ALL_CAPS_WORD_RE.findall(raw_combined)
     # Exclude common legitimate tech/business acronyms
-    benign_acronyms = {"AI", "API", "UI", "UX", "CEO", "SAAS", "UGC", "B2B", "SQL", "CSS", "LLM", "GPU", "CPU", "IOS", "AWS", "ROI", "PAS", "POV"}
-    spam_caps = [w for w in caps_words if w not in benign_acronyms]
-    if len(spam_caps) >= 3:
+    spam_caps = sum(1 for w in caps_words if w not in _BENIGN_ACRONYMS)
+    if spam_caps >= 3:
         cb_penalty += 0.45
-    elif len(spam_caps) >= 1:
+    elif spam_caps >= 1:
         cb_penalty += 0.20
     emoji_count = len(_EMOJI_RE.findall(raw_combined))
     hashtag_count = len(_HASHTAG_RE.findall(raw_combined))
@@ -1001,8 +1010,8 @@ def _extract_viral_features_with_ctx(
         cb_penalty += 0.25
     if _MULTI_PUNCT_RE.search(raw_combined):
         cb_penalty += 0.30
-    vague_hits = len( set(_tokenize_words(raw_combined)) & _CLICKBAIT_VAGUE_WORDS )
-    if vague_hits >= 1:
+    raw_tokens = full_tokens if raw_combined == clean_full else _tokenize_words(raw_combined)
+    if not _CLICKBAIT_VAGUE_WORDS.isdisjoint(raw_tokens):
         cb_penalty += 0.30 if has_concrete_number < 0.5 else 0.12
     if any(p in raw_combined.lower() for p in _CLICKBAIT_PHRASES):
         cb_penalty += 0.35
@@ -1047,7 +1056,7 @@ def _extract_viral_features_with_ctx(
     if spoken["hook_0_5"]:
         has_sp_num = bool(
             _CONCRETE_NUMBER_RE.search(spoken["hook_0_5"])
-            or (set(spoken_hook_tokens) & _SPOKEN_NUMBER_WORDS)
+            or (spoken_hook_token_set & _SPOKEN_NUMBER_WORDS)
         )
         spoken_number_0_5s = 1.0 if has_sp_num else 0.0
     else:
@@ -1059,7 +1068,7 @@ def _extract_viral_features_with_ctx(
             "?" in spoken["hook_0_5"]
             or bool(spoken_hook_tokens and spoken_hook_tokens[0] in {"why", "how", "what", "did", "do", "have", "can", "should", "who"})
         )
-        sp_tension = bool(set(spoken_hook_tokens) & (_CONTRARIAN_WORDS | _CURIOSITY_WORDS)) or any(
+        sp_tension = bool(spoken_hook_token_set & (_CONTRARIAN_WORDS | _CURIOSITY_WORDS)) or any(
             p in h5_low for p in _CURIOSITY_PHRASES
         )
         if sp_q and sp_tension:
@@ -1086,8 +1095,8 @@ def _extract_viral_features_with_ctx(
         low_dead_air = 0.50
 
     if spoken["hook_0_5"] and clean_title:
-        t_set = set(title_tokens)
-        s_set = set(spoken_hook_tokens)
+        t_set = title_token_set
+        s_set = spoken_hook_token_set
         if not s_set:
             spoken_vs_title_complementarity = 0.0
         elif not t_set:
@@ -2572,30 +2581,20 @@ def rank_slate_soft_elo(
                     round_pairs.append((rem, mid))
         else:
             # Subsequent Swiss rounds: sort by current Soft-BT rating descending and pair nearest unplayed
-            order = sorted(range(n), key=lambda idx: (-theta[idx], -soft_wins[idx], idx))
-            used = set()
+            remaining = deque(sorted(range(n), key=lambda idx: (-theta[idx], -soft_wins[idx], idx)))
             round_pairs = []
-            for pos, i in enumerate(order):
-                if i in used:
-                    continue
-                chosen_j: int | None = None
-                for cand_j in order[pos + 1:]:
-                    if cand_j in used:
-                        continue
-                    edge = (i, cand_j) if i < cand_j else (cand_j, i)
-                    if edge not in played:
-                        chosen_j = cand_j
-                        break
+            while len(remaining) >= 2:
+                i = remaining.popleft()
+                chosen_j = next(
+                    (j for j in remaining if (min(i, j), max(i, j)) not in played),
+                    None,
+                )
                 if chosen_j is None:
-                    # Fallback if all remaining opponents were already played
-                    for cand_j in order[pos + 1:]:
-                        if cand_j not in used:
-                            chosen_j = cand_j
-                            break
-                if chosen_j is not None:
-                    used.add(i)
-                    used.add(chosen_j)
-                    round_pairs.append((i, chosen_j))
+                    # If every remaining opponent was played, consume the nearest one.
+                    chosen_j = remaining.popleft()
+                else:
+                    remaining.remove(chosen_j)
+                round_pairs.append((i, chosen_j))
 
         for i, j in round_pairs:
             edge = (i, j) if i < j else (j, i)
