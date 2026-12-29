@@ -119,6 +119,21 @@ Let H = 21 days. A video is measured iff its age is known and <= H and its views
 ## Account comparison (`account_diff.py`)
 - **AD1 no cause from one video.** Let h = number of hits, and r = the share of all h hits that show a difference (the share that lacks it for direction "lower"). A hit where it could not be seen does not show it. A share difference is in `deltas` only if r >= 0.5 and round(r x h) >= 3. A median difference (length, opening words) is there only if >= 3 hits have the value. A model text with "driven by" is not used. The verdict never says "driven by".
 
+## Same-account contrast (`format_contrast.py`)
+For one account (platform, author) let P = its posts with views > 0, m = the median views of P, k = `outlier_mult`, and x(p) = views(p) / m.
+- **CT1 cohorts.** Every pair (o, c) has the same platform and author, x(o) >= k, and 0.4 <= x(c) <= 1.8 with x(c) < k. No post is in two pairs. An account with fewer than `min_posts_per_account` posts gives no pair. The pairs of an account = min(outliers, posts in the band, `max_pairs_per_account`).
+- **CT2 dates.** When an outlier has a date, then between two free controls with equal views the one with the nearer publish date is taken. A control without a date counts as 365 days away.
+- **CT3 blind.** The teardown prompt holds no view count and no author field of any item.
+- **CT4 Fisher.** For all 2x2 tables, p = the sum of the hypergeometric probabilities that are <= the probability of the table, with 0 < p <= 1. p is unchanged when the rows or the columns are swapped.
+- **CT5 labels.** q = the Benjamini-Hochberg value over all features. FIXED iff q <= `fdr_alpha` and rate(outliers) > rate(ordinary). AVOID iff q <= `fdr_alpha` and rate(outliers) < rate(ordinary). A small p with q > `fdr_alpha` is never FIXED or AVOID.
+- **CT6 missing is not no.** A teardown with `parsed_ok` = false is in no count: n and every rate are those of the other teardowns.
+- **CT7 strict yes.** A model feature is true iff the reply holds the JSON value true. The words "true" and "false" in quotes are not true.
+
+## Reply cache (`llm.py`)
+- **LC1 same question.** For text prompts with temperature <= 0.2, two calls with equal model, endpoint, messages, temperature and max_tokens make one request, also when they run at the same time. A difference in any of these makes two.
+- **LC2 only good replies.** An error, an empty reply and a reply cut off by the token limit are never kept.
+- **LC3 a retry asks again.** When `evaluate` cannot read the first reply, its second try sends a new request.
+
 ## Craft signals (`why_viral.py`, `pack.py`)
 - **CS1 measured or absent.** `craft_signals` never holds caption_style, caption_y_zone or max_simultaneous_graphics, because nothing measures them. An old file that holds them loses them in `pack`.
 

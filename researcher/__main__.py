@@ -442,6 +442,9 @@ def main():
         return formats_cmd(sys.argv[2:])
     if cmd == "account-diff":
         return account_diff_cmd(sys.argv[2:])
+    if cmd == "contrast":
+        from . import format_contrast
+        return format_contrast.cli(sys.argv[2:])
     if cmd == "brief":
         return brief_cmd(sys.argv[2:])
     if cmd == "ig-ingest":
