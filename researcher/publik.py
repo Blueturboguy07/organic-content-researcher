@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 APP_SLUG = "organic-content-researcher"
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 USES_AI = True  # False: the app calls no model. It still signs in and counts users; it stores no choice.
 ORIGIN = os.environ.get("PUBLIK_ORIGIN") or "https://publikhq.com"  # PUBLIK_ORIGIN: tests only
 DEFAULT_BASE_URL = f"{ORIGIN}/api/v1"

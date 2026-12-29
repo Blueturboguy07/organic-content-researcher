@@ -43,6 +43,27 @@ class Report(unittest.TestCase):
         self.assertIn('APP_SLUG = "organic-content-researcher"', html)
         self.assertIn('id="bug"', html)
 
+    def test_feedback_step_is_kept_by_the_server(self):
+        self.assertIn("PublikReport.step(", app.PAGE)
+        local = listen(app.Handler)
+        app.Handler.port = local.server_address[1]
+        old, app.STEP = app.STEP, os.path.join(tempfile.mkdtemp(), "data", "feedback-step")
+        url = f"http://127.0.0.1:{app.Handler.port}/api/step"
+
+        def seen(data=None, headers={}):
+            with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=10) as answer:
+                return json.loads(answer.read())
+        try:
+            self.assertEqual(seen(), {"seen": False})
+            with self.assertRaises(urllib.error.HTTPError):  # another web page cannot set it
+                seen(b"")
+            self.assertEqual(seen(), {"seen": False})
+            self.assertEqual(seen(b"", {"x-ocr": "1"}), {"ok": True})
+            self.assertEqual(seen(), {"seen": True})
+        finally:
+            app.STEP = old
+            local.shutdown()
+
     def test_server_passes_the_report_on(self):
         from researcher import bugreport
         publik_server = listen(Publik)

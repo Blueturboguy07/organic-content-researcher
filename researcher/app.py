@@ -6,6 +6,7 @@ from .util import ROOT, config, log
 
 OUT = os.path.join(ROOT, "out")
 RUN_LOG = os.path.join(ROOT, "data", "run.log")
+STEP = os.path.join(ROOT, "data", "feedback-step")  # there: the person saw the step "Found a bug? Have an idea?"
 _run = {"proc": None}
 _cache = {"at": 0, "src": None}
 _lock = threading.Lock()
@@ -111,6 +112,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(200, state("fresh=1" in self.path))
             except Exception as ex:
                 return self._json(500, {"error": f"{type(ex).__name__}: {ex}"})
+        if path == "/api/step":
+            return self._json(200, {"seen": os.path.exists(STEP)})
         if path == "/api/log":
             p = _run["proc"]
             return self._json(200, {"running": bool(p and p.poll() is None), "lines": log_tail()})
@@ -129,6 +132,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.send_header("content-length", str(len(raw)))
             self.end_headers()
             return self.wfile.write(raw)
+        if self.path == "/api/step":
+            os.makedirs(os.path.dirname(STEP), exist_ok=True)
+            open(STEP, "w").close()
+            return self._json(200, {"ok": True})
         try:
             n = int(self.headers.get("content-length") or 0)
             body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
@@ -209,5 +216,8 @@ function draw(){if(!S)return;const keep=$('#repo')?.value;$('#root').innerHTML=(
 async function tick(){if(!S)return;try{const d=await api('/api/log');const p=$('#log');if(p&&(d.running||d.lines.length)){p.hidden=false;p.textContent=d.lines.join('\n');p.scrollTop=p.scrollHeight}
  if(S.run.running&&!d.running)await load(1)}catch(e){}}
 setInterval(tick,4000);load();
-</script>__REPORT__<script>bugPage('setup')</script></body></html>
+</script>__REPORT__<script>bugPage('setup')
+// One time, after the sign-in, when no action and no run is busy: "Found a bug? Have an idea?"
+PublikReport.step({ready:()=>!!S&&(S.who.signed_in||S.who.own_key)&&!busy&&!S.run.running,
+ store:{get:()=>api('/api/step').then(d=>d.seen),set:()=>fetch('/api/step',{method:'POST',headers:{'x-ocr':'1'}})}})</script></body></html>
 """.replace("__REPORT__", bugreport.script())
